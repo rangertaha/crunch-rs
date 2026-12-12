@@ -162,3 +162,16 @@ fn permute_single_word_chars() {
             .starts_with("lines: 6\n")
     );
 }
+
+#[test]
+fn pattern_start_string() {
+    let out = bin().args(["-t", "x%", "-s", "x7"]).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "x7\nx8\nx9\n");
+    bin().args(["-t", "x%", "-s", "y7"]).assert().failure();
+    bin().args(["-t", "x%", "-s", "x"]).assert().failure();
+}
+
+#[test]
+fn permute_rejects_start_string() {
+    bin().args(["-p", "a", "b", "-s", "ba"]).assert().failure();
+}

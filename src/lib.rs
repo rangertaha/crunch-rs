@@ -269,9 +269,11 @@ pub fn generate_brute(
     Ok(())
 }
 
-/// Generate every string matching a `-t` pattern.
+/// Generate every string matching a `-t` pattern, optionally beginning at
+/// `start`, which must itself match the pattern.
 pub fn generate_pattern(
     positions: &[Vec<char>],
+    start: Option<&str>,
     max_dupes: Option<usize>,
     sink: &mut dyn LineSink,
 ) -> io::Result<()> {
@@ -279,6 +281,24 @@ pub fn generate_pattern(
         return Ok(());
     }
     let mut idx = vec![0usize; positions.len()];
+    if let Some(s) = start {
+        let chars: Vec<char> = s.chars().collect();
+        if chars.len() != positions.len() {
+            return Err(invalid(format!(
+                "start string length {} does not match the pattern length {}",
+                chars.len(),
+                positions.len()
+            )));
+        }
+        for (p, c) in chars.iter().enumerate() {
+            idx[p] = positions[p].iter().position(|x| x == c).ok_or_else(|| {
+                invalid(format!(
+                    "start character {c:?} does not match the pattern at position {}",
+                    p + 1
+                ))
+            })?;
+        }
+    }
     loop {
         let s: String = idx
             .iter()
@@ -457,7 +477,7 @@ mod tests {
     fn pattern_mixed() {
         let pos = pattern_positions("%@");
         let mut c = Collect(Vec::new());
-        generate_pattern(&pos, None, &mut c).unwrap();
+        generate_pattern(&pos, None, None, &mut c).unwrap();
         assert_eq!(c.0.len(), 10 * 26);
         assert_eq!(c.0[0], "0a");
         assert_eq!(c.0.last().unwrap(), "9z");
@@ -467,7 +487,7 @@ mod tests {
     fn pattern_literals() {
         let pos = pattern_positions("pass%");
         let mut c = Collect(Vec::new());
-        generate_pattern(&pos, None, &mut c).unwrap();
+        generate_pattern(&pos, None, None, &mut c).unwrap();
         assert_eq!(c.0.len(), 10);
         assert_eq!(c.0[0], "pass0");
         assert_eq!(c.0[9], "pass9");

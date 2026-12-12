@@ -22,6 +22,8 @@ All notable changes to this project are kept here. The format follows
 ### Fixed
 
 - A single -p argument now permutes its characters, as the help text says.
+- -s now works with -t, and a start string that can never be reached (wrong
+  length or characters) is an error instead of being silently ignored.
 
 [Unreleased]: https://github.com/rangertaha/crunch-rs/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/rangertaha/crunch-rs/releases/tag/v0.1.0

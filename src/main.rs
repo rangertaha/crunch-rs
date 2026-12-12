@@ -23,6 +23,9 @@ fn main() -> Result<()> {
     if splitting && cli.output.is_none() {
         bail!("splitting with -c/-b requires -o");
     }
+    if !cli.permute.is_empty() && cli.start.is_some() {
+        bail!("-s does not apply to -p");
+    }
 
     // Decide the mode and its estimate.
     let estimate = if !cli.permute.is_empty() {
@@ -92,7 +95,7 @@ fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result
         generate_permute(&permute_items(cli), sink)
     } else if let Some(p) = &cli.pattern {
         let positions = pattern_positions(p);
-        generate_pattern(&positions, cli.dupes, sink)
+        generate_pattern(&positions, cli.start.as_deref(), cli.dupes, sink)
     } else {
         let set = charset(cli);
         generate_brute(&set, min, max, cli.start.as_deref(), cli.dupes, sink)
