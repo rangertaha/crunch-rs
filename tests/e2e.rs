@@ -539,3 +539,20 @@ fn closed_stdout_is_not_an_error_for_count_and_man() {
         assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
     }
 }
+
+#[test]
+fn count_for_huge_lengths_is_quick() {
+    for args in [
+        &["99999999999", "99999999999", "--count"][..],
+        &["99999999999", "99999999999", "abc", "-d", "2", "--count"][..],
+    ] {
+        let out = bin()
+            .args(args)
+            .timeout(std::time::Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {:?}", out.status);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.starts_with("lines: more than "), "{args:?}: {text}");
+    }
+}

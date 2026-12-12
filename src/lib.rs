@@ -600,6 +600,15 @@ fn tally_positions(
     total
 }
 
+/// `b` to the power `e`, saturating at u128::MAX without looping `e` times.
+fn saturating_pow(b: u128, e: usize) -> u128 {
+    match u32::try_from(e) {
+        Ok(e) => b.saturating_pow(e),
+        Err(_) if b <= 1 => b,
+        Err(_) => u128::MAX,
+    }
+}
+
 /// Strings over `b` interchangeable characters, by length, counted by the
 /// length of their final run. Grown one length at a time, so a whole
 /// `min..=max` range costs lengths x run limit.
@@ -623,6 +632,11 @@ impl RunCounts {
     /// asked for in increasing order with the same `d`.
     fn tally(&mut self, len: usize, d: usize, set_bytes: u128) -> Tally {
         while self.len < len {
+            if self.len > 0 && self.ends.iter().all(|&x| x == u128::MAX) {
+                // Saturated: longer strings only stay saturated.
+                self.len = len;
+                break;
+            }
             if self.len == 0 {
                 self.ends = vec![0; d];
                 self.ends[0] = self.b;
@@ -673,10 +687,7 @@ pub fn estimate_brute(
             continue;
         }
         // Each position holds every character b^(len-1) times.
-        let mut per_char: u128 = 1;
-        for _ in 1..len {
-            per_char = per_char.saturating_mul(b);
-        }
+        let per_char = saturating_pow(b, len - 1);
         total.add(Tally {
             lines: per_char.saturating_mul(b),
             bytes: per_char
