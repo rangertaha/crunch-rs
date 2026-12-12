@@ -46,8 +46,16 @@ fn main() -> Result<()> {
     if cli.pattern.as_deref() == Some("") {
         bail!("pattern is empty");
     }
-    if !cli.permute.is_empty() && cli.start.is_some() {
-        bail!("-s does not apply to -p");
+    if !cli.permute.is_empty() {
+        if cli.start.is_some() {
+            bail!("-s does not apply to -p");
+        }
+        if cli.dupes.is_some() {
+            bail!("-d does not apply to -p");
+        }
+        if cli.pattern.is_some() {
+            bail!("-t and -p cannot be used together");
+        }
     }
 
     // Decide the mode and check its input before anything is printed or a

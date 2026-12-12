@@ -372,3 +372,12 @@ fn count_size_uses_the_same_units_as_b() {
     let text = stdout_of(&["1", "6", "abcdefghij", "--count"]);
     assert!(text.ends_with("(7.65 MB)\n"), "{text}");
 }
+
+#[test]
+fn permute_rejects_options_it_cannot_apply() {
+    for extra in [&["-d", "1"][..], &["-t", "@"][..]] {
+        let out = bin().args(["-p", "a", "b"]).args(extra).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{extra:?}");
+        assert!(out.stdout.is_empty());
+    }
+}
