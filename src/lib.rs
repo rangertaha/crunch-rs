@@ -294,6 +294,10 @@ pub fn generate_brute(
         if len == 0 {
             continue;
         }
+        // A single character repeats len times: nothing longer can pass -d.
+        if set.len() == 1 && max_dupes.is_some_and(|d| d < len) {
+            break;
+        }
         // Skip lengths shorter than the start string.
         let mut idx = vec![0usize; len];
         if let Some(si) = &start_idx {
@@ -670,6 +674,27 @@ pub fn estimate_brute(
     let mut total = Tally::default();
     if b == 0 {
         return total.estimate();
+    }
+    if b == 1 {
+        // One string per length, up to the run limit. Summed directly, as
+        // the range can be too long to walk.
+        let lo = min.max(1).max(start.map_or(0, <[usize]>::len)) as u128;
+        let hi = max_dupes.map_or(max, |d| max.min(d)) as u128;
+        if lo > hi {
+            return total.estimate();
+        }
+        let n = hi - lo + 1;
+        // n * (lo + hi) / 2, halving whichever factor is even.
+        let sum_len = if n.is_multiple_of(2) {
+            (n / 2).saturating_mul(lo + hi)
+        } else {
+            n.saturating_mul((lo + hi) / 2)
+        };
+        return Tally {
+            lines: n,
+            bytes: sum_len.saturating_mul(set_bytes),
+        }
+        .estimate();
     }
     let mut runs = RunCounts::new(b);
     for len in min.max(1)..=max {

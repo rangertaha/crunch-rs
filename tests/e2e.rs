@@ -556,3 +556,41 @@ fn count_for_huge_lengths_is_quick() {
         assert!(text.starts_with("lines: more than "), "{args:?}: {text}");
     }
 }
+
+#[test]
+fn single_character_charset_with_huge_max() {
+    let max = usize::MAX.to_string();
+    let quick = std::time::Duration::from_secs(10);
+    let out = bin()
+        .args(["1", &max, "a", "-d", "3"])
+        .timeout(quick)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "a\naa\naaa\n");
+    let out = bin()
+        .args(["2", &max, "é", "--count"])
+        .timeout(quick)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    // Lengths 2..=usize::MAX of a 2-byte character, each with a newline:
+    // (2^64 - 2) lines and 2^128 - 4 bytes, just below the u128 limit.
+    assert!(
+        text.starts_with(&format!(
+            "lines: {}\nbytes: {} ",
+            usize::MAX - 1,
+            u128::MAX - 3
+        )),
+        "{text}"
+    );
+    let out = bin()
+        .args(["1", &max, "a", "-d", "2", "-s", "aa", "--count"])
+        .timeout(quick)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "lines: 1\nbytes: 3 (3 B)\n"
+    );
+}

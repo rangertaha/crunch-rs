@@ -63,17 +63,20 @@ fn main() -> Result<()> {
 
     // Decide the mode and check its input before anything is printed or a
     // file is created. Also find the longest line in bytes, newline included.
+    // The estimate is only worked out when it is used: for a long range it
+    // can take a while.
+    let need_estimate = cli.count || splitting;
     let (estimate, longest) = if !cli.permute.is_empty() {
         let items = permute_items(&cli);
         let longest = items.iter().map(String::len).sum::<usize>() + 1;
-        (estimate_permute(&items), longest)
+        (need_estimate.then(|| estimate_permute(&items)), longest)
     } else if let Some(p) = &cli.pattern {
         check_pattern_range(&cli, p)?;
         let positions = positions(&cli, p);
         let start = pattern_start(&positions, cli.start.as_deref())?;
         let longest = positions.iter().map(|set| max_char_len(set)).sum::<usize>() + 1;
         (
-            estimate_pattern(&positions, start.as_deref(), cli.dupes),
+            need_estimate.then(|| estimate_pattern(&positions, start.as_deref(), cli.dupes)),
             longest,
         )
     } else {
@@ -81,24 +84,20 @@ fn main() -> Result<()> {
         let set = charset(&cli);
         let start = brute_start(&set, min, max, cli.start.as_deref())?;
         (
-            estimate_brute(&set, min, max, start.as_deref(), cli.dupes),
+            need_estimate.then(|| estimate_brute(&set, min, max, start.as_deref(), cli.dupes)),
             max.saturating_mul(max_char_len(&set)).saturating_add(1),
         )
     };
 
-    if cli.count {
-        return print(estimate_text(estimate).as_bytes());
+    if let Some(e) = estimate.filter(|_| cli.count) {
+        return print(estimate_text(e).as_bytes());
     }
 
     // Checked above in charset mode; the other modes do not use a range.
     let (min, max) = require_range(&cli).unwrap_or((0, 0));
-    let files = max_split_files(
-        estimate.lines,
-        estimate.bytes,
-        longest as u128,
-        cli.lines,
-        max_bytes,
-    );
+    let files = estimate.map_or(0, |e| {
+        max_split_files(e.lines, e.bytes, longest as u128, cli.lines, max_bytes)
+    });
     let mut sink = build_sink(&cli, max_bytes, files.to_string().len())?;
     match run(&cli, min, max, sink.as_mut()).and_then(|()| sink.finish()) {
         // The reader went away (e.g. `| head`): stop quietly.
