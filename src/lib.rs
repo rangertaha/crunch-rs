@@ -41,12 +41,15 @@ impl<W: Write> LineSink for SingleSink<W> {
 }
 
 /// Splits output into numbered files `<base>.001`, `<base>.002`, ... when a
-/// per-file line count or byte size is exceeded.
+/// per-file line count or byte size is exceeded. Numbers are zero-padded to
+/// a fixed width (3 unless [`SplitSink::with_width`] says more) so the file
+/// names sort in output order.
 pub struct SplitSink {
     base: String,
     max_lines: Option<u64>,
     max_bytes: Option<u64>,
-    index: u32,
+    width: usize,
+    index: u64,
     lines: u64,
     bytes: u64,
     current: Option<io::BufWriter<std::fs::File>>,
@@ -58,11 +61,18 @@ impl SplitSink {
             base: base.to_string(),
             max_lines,
             max_bytes,
+            width: 3,
             index: 0,
             lines: 0,
             bytes: 0,
             current: None,
         }
+    }
+
+    /// Pad file numbers to at least `digits` digits.
+    pub fn with_width(mut self, digits: usize) -> Self {
+        self.width = self.width.max(digits);
+        self
     }
 
     fn rollover_needed(&self, line_len: u64) -> bool {
@@ -86,7 +96,7 @@ impl SplitSink {
     fn open_next(&mut self) -> io::Result<()> {
         self.finish()?;
         self.index += 1;
-        let path = format!("{}.{:03}", self.base, self.index);
+        let path = format!("{}.{:0w$}", self.base, self.index, w = self.width);
         let file = std::fs::File::create(&path)
             .map_err(|e| io::Error::new(e.kind(), format!("cannot create {path}: {e}")))?;
         self.current = Some(io::BufWriter::new(file));
@@ -116,6 +126,23 @@ impl LineSink for SplitSink {
             None => Ok(()),
         }
     }
+}
+
+/// The most files a split can produce for a job of `lines` lines and `bytes`
+/// bytes whose longest line (with its newline) is `longest` bytes.
+pub fn max_split_files(
+    lines: u128,
+    bytes: u128,
+    longest: u128,
+    max_lines: Option<u64>,
+    max_bytes: Option<u64>,
+) -> u128 {
+    // A file is closed after max_lines lines, or when the next line would
+    // take it past max_bytes, by then holding more than max_bytes - longest.
+    let by_lines = max_lines.map(|m| lines / u128::from(m));
+    let by_bytes = max_bytes.map(|m| bytes / (u128::from(m) + 1).saturating_sub(longest).max(1));
+    let closed = by_lines.unwrap_or(0).saturating_add(by_bytes.unwrap_or(0));
+    closed.saturating_add(1).min(lines)
 }
 
 /// Parse a size like `5mb`, `100kib`, `2gb` or a plain byte count into bytes.

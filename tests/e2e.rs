@@ -381,3 +381,49 @@ fn permute_rejects_options_it_cannot_apply() {
         assert!(out.stdout.is_empty());
     }
 }
+
+#[test]
+fn split_names_sort_in_output_order() {
+    let dir = tmp("many");
+    fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("part");
+    let all = stdout_of(&["1", "4", "abcdefghij"]);
+    for split in [
+        &["-c", "10"][..],
+        &["-b", "50"][..],
+        &["-c", "10", "-b", "50"][..],
+    ] {
+        bin()
+            .args(["1", "4", "abcdefghij", "-o"])
+            .arg(&base)
+            .args(split)
+            .assert()
+            .success();
+        let mut names: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert!(names.len() > 999, "{split:?}: {}", names.len());
+        names.sort();
+        let joined: String = names
+            .iter()
+            .map(|p| fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(joined, all, "{split:?}");
+        for p in names {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    fs::remove_dir(&dir).ok();
+    // Small runs keep three digits.
+    let base = tmp("few");
+    bin()
+        .args(["1", "1", "ab", "-c", "1", "-o"])
+        .arg(&base)
+        .assert()
+        .success();
+    for n in ["001", "002"] {
+        let p = format!("{}.{n}", base.display());
+        assert!(fs::remove_file(&p).is_ok(), "{p}");
+    }
+}

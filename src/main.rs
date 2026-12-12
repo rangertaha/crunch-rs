@@ -8,8 +8,8 @@ use clap::{CommandFactory, Parser};
 use cli::{Args, Cli};
 use crunch_rs::{
     Estimate, LineSink, SingleSink, SplitSink, brute_start, estimate_brute, estimate_pattern,
-    estimate_permute, generate_brute, generate_pattern, generate_permute, parse_size,
-    pattern_positions_with, pattern_start, unique_chars,
+    estimate_permute, generate_brute, generate_pattern, generate_permute, max_split_files,
+    parse_size, pattern_positions_with, pattern_start, unique_chars,
 };
 
 const BIN: &str = "crunch-rs";
@@ -60,18 +60,28 @@ fn main() -> Result<()> {
 
     // Decide the mode and check its input before anything is printed or a
     // file is created.
-    let estimate = if !cli.permute.is_empty() {
-        estimate_permute(&permute_items(&cli))
+    // Also the longest line in bytes, newline included.
+    let (estimate, longest) = if !cli.permute.is_empty() {
+        let items = permute_items(&cli);
+        let longest = items.iter().map(String::len).sum::<usize>() + 1;
+        (estimate_permute(&items), longest)
     } else if let Some(p) = &cli.pattern {
         check_pattern_range(&cli, p)?;
         let positions = positions(&cli, p);
         let start = pattern_start(&positions, cli.start.as_deref())?;
-        estimate_pattern(&positions, start.as_deref(), cli.dupes)
+        let longest = positions.iter().map(|set| max_char_len(set)).sum::<usize>() + 1;
+        (
+            estimate_pattern(&positions, start.as_deref(), cli.dupes),
+            longest,
+        )
     } else {
         let (min, max) = require_range(&cli)?;
         let set = charset(&cli);
         let start = brute_start(&set, min, max, cli.start.as_deref())?;
-        estimate_brute(&set, min, max, start.as_deref(), cli.dupes)
+        (
+            estimate_brute(&set, min, max, start.as_deref(), cli.dupes),
+            max.saturating_mul(max_char_len(&set)).saturating_add(1),
+        )
     };
 
     if cli.count {
@@ -83,7 +93,14 @@ fn main() -> Result<()> {
         (None, true) => require_range(&cli)?,
         _ => (0, 0),
     };
-    let mut sink = build_sink(&cli, max_bytes)?;
+    let files = max_split_files(
+        estimate.lines,
+        estimate.bytes,
+        longest as u128,
+        cli.lines,
+        max_bytes,
+    );
+    let mut sink = build_sink(&cli, max_bytes, files.to_string().len())?;
     match run(&cli, min, max, sink.as_mut()).and_then(|()| sink.finish()) {
         // The reader went away (e.g. `| head`): stop quietly.
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
@@ -132,10 +149,16 @@ fn require_range(cli: &Cli) -> Result<(usize, usize)> {
     }
 }
 
-fn build_sink(cli: &Cli, max_bytes: Option<u64>) -> Result<Box<dyn LineSink>> {
+fn max_char_len(set: &[char]) -> usize {
+    set.iter().map(|c| c.len_utf8()).max().unwrap_or(0)
+}
+
+/// `digits` is the width of the largest split file number.
+fn build_sink(cli: &Cli, max_bytes: Option<u64>, digits: usize) -> Result<Box<dyn LineSink>> {
     if cli.lines.is_some() || max_bytes.is_some() {
         let base = cli.output.as_ref().expect("checked earlier");
-        return Ok(Box::new(SplitSink::new(base, cli.lines, max_bytes)));
+        let sink = SplitSink::new(base, cli.lines, max_bytes).with_width(digits);
+        return Ok(Box::new(sink));
     }
     match &cli.output {
         Some(path) => {
