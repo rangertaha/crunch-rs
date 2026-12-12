@@ -669,3 +669,32 @@ fn signals_flush_whole_lines_and_exit_by_signal() {
     }
     assert!(joined.starts_with("a\nb\nab\nba\naba\nbab\n"), "{joined:?}");
 }
+
+#[cfg(unix)]
+#[test]
+fn output_paths_need_not_be_utf8() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let mut name = tmp("raw-").into_os_string().into_vec();
+    name.extend_from_slice(b"\xff");
+    let path = PathBuf::from(OsString::from_vec(name));
+    bin()
+        .args(["1", "1", "ab", "-o"])
+        .arg(&path)
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a\nb\n");
+    fs::remove_file(&path).unwrap();
+
+    bin()
+        .args(["1", "1", "ab", "-c", "1", "-o"])
+        .arg(&path)
+        .assert()
+        .success();
+    for (n, want) in [("001", "a\n"), ("002", "b\n")] {
+        let mut part = path.clone().into_os_string();
+        part.push(format!(".{n}"));
+        assert_eq!(fs::read_to_string(&part).unwrap(), want);
+        fs::remove_file(&part).unwrap();
+    }
+}

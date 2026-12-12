@@ -90,7 +90,7 @@ impl<W: Write> LineSink for SingleSink<W> {
 /// a fixed width (3 unless [`SplitSink::with_width`] says more) so the file
 /// names sort in output order.
 pub struct SplitSink {
-    base: String,
+    base: std::path::PathBuf,
     max_lines: Option<u64>,
     max_bytes: Option<u64>,
     width: usize,
@@ -102,9 +102,13 @@ pub struct SplitSink {
 }
 
 impl SplitSink {
-    pub fn new(base: &str, max_lines: Option<u64>, max_bytes: Option<u64>) -> Self {
+    pub fn new(
+        base: impl AsRef<std::path::Path>,
+        max_lines: Option<u64>,
+        max_bytes: Option<u64>,
+    ) -> Self {
         SplitSink {
-            base: base.to_string(),
+            base: base.as_ref().to_path_buf(),
             max_lines,
             max_bytes,
             width: 3,
@@ -143,9 +147,12 @@ impl SplitSink {
     fn open_next(&mut self) -> io::Result<()> {
         self.finish()?;
         self.index += 1;
-        let path = format!("{}.{:0w$}", self.base, self.index, w = self.width);
-        let file = std::fs::File::create(&path)
-            .map_err(|e| io::Error::new(e.kind(), format!("cannot create {path}: {e}")))?;
+        let mut path = self.base.clone().into_os_string();
+        path.push(format!(".{:0w$}", self.index, w = self.width));
+        let file = std::fs::File::create(&path).map_err(|e| {
+            let shown = std::path::Path::new(&path).display();
+            io::Error::new(e.kind(), format!("cannot create {shown}: {e}"))
+        })?;
         self.current = Some(io::BufWriter::new(file));
         self.lines = 0;
         self.bytes = 0;

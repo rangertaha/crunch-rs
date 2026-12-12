@@ -242,7 +242,8 @@ fn build_sink(cli: &Cli, max_bytes: Option<u64>, digits: usize) -> Result<Box<dy
     }
     match &cli.output {
         Some(path) => {
-            let f = std::fs::File::create(path).with_context(|| format!("cannot create {path}"))?;
+            let f = std::fs::File::create(path)
+                .with_context(|| format!("cannot create {}", path.display()))?;
             Ok(Box::new(SingleSink::new(f)))
         }
         None => Ok(Box::new(SingleSink::new(io::stdout()))),
