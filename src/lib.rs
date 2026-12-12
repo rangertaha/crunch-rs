@@ -229,22 +229,32 @@ pub fn generate_brute(
     if set.is_empty() {
         return Err(invalid("charset is empty".into()));
     }
-    let start_len = start.map(str::chars).map(Iterator::count);
+    let start_idx = match start {
+        Some(s) => {
+            let idx = start_indices(s, set)?;
+            if idx.len() < min.max(1) || idx.len() > max {
+                return Err(invalid(format!(
+                    "start string length {} is outside the length range {min}..={max}",
+                    idx.len()
+                )));
+            }
+            Some(idx)
+        }
+        None => None,
+    };
     for len in min..=max {
         if len == 0 {
             continue;
         }
         // Skip lengths shorter than the start string.
-        if let Some(sl) = start_len
-            && len < sl
-        {
-            continue;
-        }
         let mut idx = vec![0usize; len];
-        if let (Some(s), Some(sl)) = (start, start_len)
-            && len == sl
-        {
-            idx = start_indices(s, set)?;
+        if let Some(si) = &start_idx {
+            if len < si.len() {
+                continue;
+            }
+            if len == si.len() {
+                idx.clone_from(si);
+            }
         }
         loop {
             let s: String = idx.iter().map(|&i| set[i]).collect();
@@ -420,6 +430,19 @@ mod tests {
     fn unique_chars_keeps_order() {
         assert_eq!(unique_chars("abcab"), vec!['a', 'b', 'c']);
         assert_eq!(unique_chars("ééa"), vec!['é', 'a']);
+    }
+
+    #[test]
+    fn brute_start_must_be_reachable() {
+        let chars: Vec<char> = "ab".chars().collect();
+        let mut c = Collect(Vec::new());
+        // Longer than max: nothing would ever be generated.
+        assert!(generate_brute(&chars, 2, 2, Some("abc"), None, &mut c).is_err());
+        // Shorter than min: the start would be silently ignored.
+        assert!(generate_brute(&chars, 3, 3, Some("ab"), None, &mut c).is_err());
+        // Characters outside the charset, at a length that is never reached.
+        assert!(generate_brute(&chars, 3, 3, Some("zz"), None, &mut c).is_err());
+        assert!(c.0.is_empty());
     }
 
     #[test]
