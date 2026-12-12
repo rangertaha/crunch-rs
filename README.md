@@ -107,10 +107,12 @@ make compare
 ```
 
 Charset and pattern output matches the original byte for byte (7 of 7 cases in
-`scripts/compare.sh`). Two differences are intentional:
+`scripts/compare.sh`). Three differences are intentional:
 
 * Permutations (`-p`) produce the same set in a different order (Heap's algorithm).
 * The symbol set (`^`) uses a different set of characters.
+* With `-t`, `-d` limits runs at every position; crunch applies a plain `-d N`
+  only to `@` positions.
 
 Side by side on the same pattern:
 

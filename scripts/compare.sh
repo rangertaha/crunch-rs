@@ -49,3 +49,4 @@ echo
 echo "Known intentional differences (not counted above):"
 echo "  - permutations (-p): same set, different order (Heap's algorithm)"
 echo "  - symbol set (^): different characters and order"
+echo "  - -d with -t: applies to every position, not only @ positions"

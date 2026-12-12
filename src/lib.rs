@@ -267,6 +267,11 @@ pub fn brute_start(
     if set.is_empty() {
         return Err(invalid("charset is empty".into()));
     }
+    // The shortest line must be addressable at all.
+    let first = min.max(1);
+    if first > isize::MAX as usize / std::mem::size_of::<usize>() {
+        return Err(invalid(format!("length {first} is too long to generate")));
+    }
     let Some(s) = start else {
         return Ok(None);
     };
@@ -290,24 +295,36 @@ pub fn generate_brute(
     sink: &mut dyn LineSink,
 ) -> io::Result<()> {
     let start_idx = brute_start(set, min, max, start)?;
+    let widest = set.iter().map(|c| c.len_utf8()).max().unwrap_or(1);
+    let mut line = String::new();
     for len in min..=max {
         if len == 0 {
             continue;
         }
+        // A single character repeats len times: nothing longer can pass -d.
+        if set.len() == 1 && max_dupes.is_some_and(|d| d < len) {
+            break;
+        }
         // Skip lengths shorter than the start string.
-        let mut idx = vec![0usize; len];
-        if let Some(si) = &start_idx {
-            if len < si.len() {
-                continue;
-            }
-            if len == si.len() {
-                idx.clone_from(si);
-            }
+        if start_idx.as_ref().is_some_and(|si| len < si.len()) {
+            continue;
+        }
+        // Reserve up front so a length that cannot fit in memory is an
+        // error rather than an abort.
+        let too_long = |_| invalid(format!("length {len} is too long to generate"));
+        let mut idx = Vec::new();
+        idx.try_reserve_exact(len).map_err(too_long)?;
+        line.try_reserve(len.saturating_mul(widest))
+            .map_err(too_long)?;
+        match &start_idx {
+            Some(si) if len == si.len() => idx.extend_from_slice(si),
+            _ => idx.resize(len, 0),
         }
         loop {
-            let s: String = idx.iter().map(|&i| set[i]).collect();
-            if dupes_ok(&s, max_dupes) {
-                sink.write_line(&s)?;
+            line.clear();
+            line.extend(idx.iter().map(|&i| set[i]));
+            if dupes_ok(&line, max_dupes) {
+                sink.write_line(&line)?;
             }
             if !increment(&mut idx, set.len()) {
                 break;
@@ -600,6 +617,15 @@ fn tally_positions(
     total
 }
 
+/// `b` to the power `e`, saturating at u128::MAX without looping `e` times.
+fn saturating_pow(b: u128, e: usize) -> u128 {
+    match u32::try_from(e) {
+        Ok(e) => b.saturating_pow(e),
+        Err(_) if b <= 1 => b,
+        Err(_) => u128::MAX,
+    }
+}
+
 /// Strings over `b` interchangeable characters, by length, counted by the
 /// length of their final run. Grown one length at a time, so a whole
 /// `min..=max` range costs lengths x run limit.
@@ -623,6 +649,11 @@ impl RunCounts {
     /// asked for in increasing order with the same `d`.
     fn tally(&mut self, len: usize, d: usize, set_bytes: u128) -> Tally {
         while self.len < len {
+            if self.len > 0 && self.ends.iter().all(|&x| x == u128::MAX) {
+                // Saturated: longer strings only stay saturated.
+                self.len = len;
+                break;
+            }
             if self.len == 0 {
                 self.ends = vec![0; d];
                 self.ends[0] = self.b;
@@ -657,6 +688,27 @@ pub fn estimate_brute(
     if b == 0 {
         return total.estimate();
     }
+    if b == 1 {
+        // One string per length, up to the run limit. Summed directly, as
+        // the range can be too long to walk.
+        let lo = min.max(1).max(start.map_or(0, <[usize]>::len)) as u128;
+        let hi = max_dupes.map_or(max, |d| max.min(d)) as u128;
+        if lo > hi {
+            return total.estimate();
+        }
+        let n = hi - lo + 1;
+        // n * (lo + hi) / 2, halving whichever factor is even.
+        let sum_len = if n.is_multiple_of(2) {
+            (n / 2).saturating_mul(lo + hi)
+        } else {
+            n.saturating_mul((lo + hi) / 2)
+        };
+        return Tally {
+            lines: n,
+            bytes: sum_len.saturating_mul(set_bytes),
+        }
+        .estimate();
+    }
     let mut runs = RunCounts::new(b);
     for len in min.max(1)..=max {
         let from = match start {
@@ -673,10 +725,7 @@ pub fn estimate_brute(
             continue;
         }
         // Each position holds every character b^(len-1) times.
-        let mut per_char: u128 = 1;
-        for _ in 1..len {
-            per_char = per_char.saturating_mul(b);
-        }
+        let per_char = saturating_pow(b, len - 1);
         total.add(Tally {
             lines: per_char.saturating_mul(b),
             bytes: per_char
@@ -904,6 +953,178 @@ mod tests {
         assert_eq!(e.lines, 200_000);
         let e = estimate_brute(&['a', 'b'], 1, 100_000, Some(&[1, 0]), Some(1));
         assert_eq!(e.lines, 1 + 2 * 99_998);
+    }
+
+    #[test]
+    fn symbols_placeholder() {
+        let pos = pattern_positions("^");
+        assert_eq!(pos[0].len(), SYMBOLS.len());
+        assert_eq!(pos[0].first(), Some(&'!'));
+        assert_eq!(pos[0].last(), Some(&'~'));
+        assert_eq!(estimate_pattern(&pos, None, None).lines, 32);
+    }
+
+    #[test]
+    fn brute_zero_min_is_the_same_as_one() {
+        assert_eq!(run_brute("ab", 0, 2), run_brute("ab", 1, 2));
+        assert_eq!(
+            estimate_brute(&['a', 'b'], 0, 2, None, None),
+            estimate_brute(&['a', 'b'], 1, 2, None, None)
+        );
+    }
+
+    #[test]
+    fn empty_inputs_produce_nothing() {
+        let mut c = Collect(Vec::new());
+        generate_pattern(&[], None, None, &mut c).unwrap();
+        generate_permute(&[], &mut c).unwrap();
+        assert!(c.0.is_empty());
+        let none = Estimate { lines: 0, bytes: 0 };
+        assert_eq!(estimate_pattern(&[], None, None), none);
+        assert_eq!(estimate_brute(&[], 1, 3, None, Some(1)), none);
+        assert!(generate_brute(&[], 1, 1, None, None, &mut c).is_err());
+        assert!(pattern_start(&[vec![]], None).is_err());
+    }
+
+    /// A sink whose writes fail after `ok` lines.
+    struct FailAfter(usize);
+    impl LineSink for FailAfter {
+        fn write_line(&mut self, _line: &str) -> io::Result<()> {
+            if self.0 == 0 {
+                return Err(io::Error::other("disk full"));
+            }
+            self.0 -= 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_errors_stop_generation() {
+        let words = vec!["a".to_string(), "b".to_string()];
+        for ok in [0, 1] {
+            let pos = pattern_positions("%");
+            assert!(generate_pattern(&pos, None, None, &mut FailAfter(ok)).is_err());
+            assert!(generate_permute(&words, &mut FailAfter(ok)).is_err());
+            assert!(generate_brute(&['a', 'b'], 1, 1, None, None, &mut FailAfter(ok)).is_err());
+        }
+        let pos = pattern_positions("%");
+        let mut c = Collect(Vec::new());
+        assert!(generate_pattern(&pos, Some("x"), None, &mut c).is_err());
+        assert!(c.0.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn split_sink_reports_write_errors() {
+        let base = std::env::temp_dir().join(format!("crunch-rs-unit-{}-full", std::process::id()));
+        let base = base.to_str().unwrap().to_string();
+        let first = format!("{base}.001");
+        std::os::unix::fs::symlink("/dev/full", &first).unwrap();
+        // The buffered line only fails when the first file is closed, either
+        // on rollover or at the end.
+        let mut sink = SplitSink::new(&base, Some(1), None);
+        sink.write_line("a").unwrap();
+        let err = sink.write_line("b").unwrap_err();
+        let _ = std::fs::remove_file(format!("{base}.002"));
+        assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+        let mut sink = SplitSink::new(&base, Some(5), None);
+        sink.write_line("a").unwrap();
+        assert!(sink.finish().is_err());
+        // A line bigger than the buffer fails on the write itself.
+        let mut sink = SplitSink::new(&base, None, Some(1 << 20));
+        assert!(sink.write_line(&"x".repeat(1 << 16)).is_err());
+        std::fs::remove_file(&first).unwrap();
+    }
+
+    #[test]
+    fn lengths_beyond_memory_are_errors() {
+        let mut c = Collect(Vec::new());
+        let limit = isize::MAX as usize / std::mem::size_of::<usize>();
+        // Too long to address: rejected before generating anything.
+        let err = generate_brute(&['a'], limit + 1, limit + 1, None, None, &mut c).unwrap_err();
+        assert!(err.to_string().contains("too long"), "{err}");
+        // Addressable, but no machine has that much memory.
+        let err = generate_brute(&['a'], limit, limit, None, None, &mut c).unwrap_err();
+        assert!(err.to_string().contains("too long"), "{err}");
+        assert!(c.0.is_empty());
+    }
+
+    #[test]
+    fn saturating_pow_handles_huge_exponents() {
+        assert_eq!(saturating_pow(3, 4), 81);
+        assert_eq!(saturating_pow(5, 0), 1);
+        assert_eq!(saturating_pow(2, 200), u128::MAX);
+        assert_eq!(saturating_pow(1, usize::MAX), 1);
+        assert_eq!(saturating_pow(0, usize::MAX), 0);
+        assert_eq!(saturating_pow(2, usize::MAX), u128::MAX);
+    }
+
+    #[test]
+    fn default_finish_succeeds() {
+        assert!(Collect(Vec::new()).finish().is_ok());
+    }
+
+    #[test]
+    fn pattern_start_errors_name_the_problem() {
+        let pos = pattern_positions("a%");
+        let err = pattern_start(&pos, Some("a")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("length 1"), "{err}");
+        let err = pattern_start(&pos, Some("ax")).unwrap_err();
+        assert!(err.to_string().contains("position 2"), "{err}");
+        assert_eq!(pattern_start(&pos, Some("a7")).unwrap(), Some(vec![0, 7]));
+    }
+
+    #[test]
+    fn size_parsing_edge_cases() {
+        assert_eq!(parse_size(" 5 MB ").unwrap(), 5_000_000);
+        assert_eq!(parse_size("7b").unwrap(), 7);
+        for bad in ["", "kb", "-1", "1.5mb", "5tb"] {
+            assert!(parse_size(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn split_file_bounds() {
+        // Upper bounds for 10 lines of 3 bytes split by 4 lines and/or 9
+        // bytes (the real counts are 3, 4 and 4).
+        assert_eq!(max_split_files(10, 30, 3, Some(4), None), 3);
+        assert_eq!(max_split_files(10, 30, 3, None, Some(9)), 5);
+        assert_eq!(max_split_files(10, 30, 3, Some(4), Some(9)), 7);
+        // Lines longer than the size limit: one line per file at most.
+        assert_eq!(max_split_files(10, 30, 3, None, Some(1)), 10);
+        assert_eq!(max_split_files(0, 0, 1, Some(1), None), 0);
+        assert_eq!(
+            max_split_files(u128::MAX, u128::MAX, 2, Some(1), Some(1)),
+            u128::MAX
+        );
+    }
+
+    #[test]
+    fn estimate_saturates_instead_of_overflowing() {
+        let set: Vec<char> = LOWER.chars().collect();
+        let e = estimate_brute(&set, 1, 60, None, Some(2));
+        assert_eq!(
+            e,
+            Estimate {
+                lines: u128::MAX,
+                bytes: u128::MAX
+            }
+        );
+        let e = estimate_brute(&set, 60, 60, Some(&[25; 60]), Some(60));
+        assert_eq!(e.lines, 1);
+        // The run-limited count from a start string saturates too.
+        let start: Vec<usize> = (0..60).map(|i| i % 2).collect();
+        let e = estimate_brute(&set, 60, 60, Some(&start), Some(2));
+        assert_eq!(
+            e,
+            Estimate {
+                lines: u128::MAX,
+                bytes: u128::MAX
+            }
+        );
+        let e = estimate_permute(&vec!["ab".to_string(); 40]);
+        assert_eq!(e.lines, u128::MAX);
     }
 
     #[test]

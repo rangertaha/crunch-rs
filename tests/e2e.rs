@@ -134,6 +134,23 @@ fn write_error_fails() {
         .status()
         .unwrap();
     assert!(!status.success());
+    for args in [
+        &["--man"][..],
+        &["--completions", "bash"][..],
+        &["1", "1", "ab", "--count"][..],
+    ] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let status = std::process::Command::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+            .args(args)
+            .stdout(full)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1), "{args:?}");
+    }
 }
 
 #[test]
@@ -426,4 +443,172 @@ fn split_names_sort_in_output_order() {
         let p = format!("{}.{n}", base.display());
         assert!(fs::remove_file(&p).is_ok(), "{p}");
     }
+}
+
+/// Exit code and stderr of a run that is expected to fail.
+fn failure_of(args: &[&str]) -> (Option<i32>, String) {
+    let out = bin().args(args).output().unwrap();
+    assert!(out.stdout.is_empty(), "{args:?} wrote to stdout");
+    (out.status.code(), String::from_utf8(out.stderr).unwrap())
+}
+
+#[test]
+fn bad_ranges_exit_with_1() {
+    for args in [&["3", "1", "ab"][..], &["0", "0", "ab"][..]] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains("min must be <= max"), "{err}");
+    }
+    for args in [&[][..], &["2"][..]] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains("needs both min and max"), "{err}");
+    }
+}
+
+#[test]
+fn usage_errors_exit_with_2() {
+    for args in [
+        &["x", "2", "ab"][..],
+        &["1", "2", "ab", "--bogus"][..],
+        &["1", "2", "ab", "-c", "many", "-o", "x"][..],
+        &["--completions", "tcsh"][..],
+    ] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(err.contains("error:"), "{err}");
+    }
+}
+
+#[test]
+fn bad_size_and_option_errors() {
+    let (code, err) = failure_of(&["1", "1", "ab", "-b", "5tb", "-o", "x"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("invalid size: 5tb"), "{err}");
+    let (code, err) = failure_of(&["1", "1", "ab", "-c", "0", "-o", "x"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("-c and -b need a value above 0"), "{err}");
+    let (_, err) = failure_of(&["-p", "a", "-s", "a"]);
+    assert!(err.contains("-s does not apply to -p"), "{err}");
+    let (_, err) = failure_of(&["3", "3", "-t", "@%"]);
+    assert!(err.contains("pattern length 2"), "{err}");
+}
+
+#[test]
+fn version_flag() {
+    let text = stdout_of(&["--version"]);
+    assert_eq!(text, format!("crunch-rs {}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn split_by_size_keeps_lines_whole() {
+    let base = tmp("bysize");
+    bin()
+        .args(["-t", "a%", "-b", "9", "-o"])
+        .arg(&base)
+        .assert()
+        .success();
+    let parts: Vec<String> = ["001", "002", "003", "004"]
+        .iter()
+        .map(|n| fs::read_to_string(format!("{}.{n}", base.display())).unwrap())
+        .collect();
+    assert_eq!(
+        parts,
+        ["a0\na1\na2\n", "a3\na4\na5\n", "a6\na7\na8\n", "a9\n"]
+    );
+    assert!(!PathBuf::from(format!("{}.005", base.display())).exists());
+    for n in ["001", "002", "003", "004"] {
+        fs::remove_file(format!("{}.{n}", base.display())).ok();
+    }
+}
+
+#[test]
+fn closed_stdout_is_not_an_error_for_count_and_man() {
+    use std::process::{Command as StdCommand, Stdio};
+    for args in [&["--man"][..], &["1", "2", "ab", "--count"][..]] {
+        let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Close the reading end before (or while) the program writes.
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?}: {:?}", out.status);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    }
+}
+
+#[test]
+fn count_for_huge_lengths_is_quick() {
+    for args in [
+        &["99999999999", "99999999999", "--count"][..],
+        &["99999999999", "99999999999", "abc", "-d", "2", "--count"][..],
+    ] {
+        let out = bin()
+            .args(args)
+            .timeout(std::time::Duration::from_secs(10))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {:?}", out.status);
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.starts_with("lines: more than "), "{args:?}: {text}");
+    }
+}
+
+#[test]
+fn single_character_charset_with_huge_max() {
+    let max = usize::MAX.to_string();
+    let quick = std::time::Duration::from_secs(10);
+    let out = bin()
+        .args(["1", &max, "a", "-d", "3"])
+        .timeout(quick)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{:?}", out.status);
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "a\naa\naaa\n");
+    let out = bin()
+        .args(["2", &max, "é", "--count"])
+        .timeout(quick)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    // Lengths 2..=usize::MAX of a 2-byte character, each with a newline:
+    // (2^64 - 2) lines and 2^128 - 4 bytes, just below the u128 limit.
+    assert!(
+        text.starts_with(&format!(
+            "lines: {}\nbytes: {} ",
+            usize::MAX - 1,
+            u128::MAX - 3
+        )),
+        "{text}"
+    );
+    let out = bin()
+        .args(["1", &max, "a", "-d", "2", "-s", "aa", "--count"])
+        .timeout(quick)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "lines: 1\nbytes: 3 (3 B)\n"
+    );
+}
+
+#[test]
+fn impossible_line_length_is_an_error_not_a_panic() {
+    let max = usize::MAX.to_string();
+    let out = bin().args([&max, &max, "ab"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{:?}", out.status);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("too long"), "{err}");
+    let path = tmp("toolong.txt");
+    fs::write(&path, "keep\n").unwrap();
+    bin()
+        .args([&max, &max, "ab", "-o"])
+        .arg(&path)
+        .assert()
+        .code(1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "keep\n");
+    fs::remove_file(&path).ok();
 }

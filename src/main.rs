@@ -17,12 +17,15 @@ const BIN: &str = "crunch-rs";
 fn main() -> Result<()> {
     let args = Args::parse();
     if args.man {
-        clap_mangen::Man::new(Cli::command()).render(&mut io::stdout())?;
-        return Ok(());
+        let mut page = Vec::new();
+        clap_mangen::Man::new(Cli::command()).render(&mut page)?;
+        return print(&page);
     }
     if let Some(shell) = args.completions {
-        clap_complete::generate(shell, &mut Cli::command(), BIN, &mut io::stdout());
-        return Ok(());
+        // Generated into memory: writing straight to stdout panics on errors.
+        let mut script = Vec::new();
+        clap_complete::generate(shell, &mut Cli::command(), BIN, &mut script);
+        return print(&script);
     }
     let cli = args.cli;
 
@@ -59,19 +62,21 @@ fn main() -> Result<()> {
     }
 
     // Decide the mode and check its input before anything is printed or a
-    // file is created.
-    // Also the longest line in bytes, newline included.
+    // file is created. Also find the longest line in bytes, newline included.
+    // The estimate is only worked out when it is used: for a long range it
+    // can take a while.
+    let need_estimate = cli.count || splitting;
     let (estimate, longest) = if !cli.permute.is_empty() {
         let items = permute_items(&cli);
         let longest = items.iter().map(String::len).sum::<usize>() + 1;
-        (estimate_permute(&items), longest)
+        (need_estimate.then(|| estimate_permute(&items)), longest)
     } else if let Some(p) = &cli.pattern {
         check_pattern_range(&cli, p)?;
         let positions = positions(&cli, p);
         let start = pattern_start(&positions, cli.start.as_deref())?;
         let longest = positions.iter().map(|set| max_char_len(set)).sum::<usize>() + 1;
         (
-            estimate_pattern(&positions, start.as_deref(), cli.dupes),
+            need_estimate.then(|| estimate_pattern(&positions, start.as_deref(), cli.dupes)),
             longest,
         )
     } else {
@@ -79,27 +84,20 @@ fn main() -> Result<()> {
         let set = charset(&cli);
         let start = brute_start(&set, min, max, cli.start.as_deref())?;
         (
-            estimate_brute(&set, min, max, start.as_deref(), cli.dupes),
+            need_estimate.then(|| estimate_brute(&set, min, max, start.as_deref(), cli.dupes)),
             max.saturating_mul(max_char_len(&set)).saturating_add(1),
         )
     };
 
-    if cli.count {
-        print_estimate(estimate);
-        return Ok(());
+    if let Some(e) = estimate.filter(|_| cli.count) {
+        return print(estimate_text(e).as_bytes());
     }
 
-    let (min, max) = match (&cli.pattern, cli.permute.is_empty()) {
-        (None, true) => require_range(&cli)?,
-        _ => (0, 0),
-    };
-    let files = max_split_files(
-        estimate.lines,
-        estimate.bytes,
-        longest as u128,
-        cli.lines,
-        max_bytes,
-    );
+    // Checked above in charset mode; the other modes do not use a range.
+    let (min, max) = require_range(&cli).unwrap_or((0, 0));
+    let files = estimate.map_or(0, |e| {
+        max_split_files(e.lines, e.bytes, longest as u128, cli.lines, max_bytes)
+    });
     let mut sink = build_sink(&cli, max_bytes, files.to_string().len())?;
     match run(&cli, min, max, sink.as_mut()).and_then(|()| sink.finish()) {
         // The reader went away (e.g. `| head`): stop quietly.
@@ -181,15 +179,22 @@ fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result
     }
 }
 
-fn print_estimate(e: Estimate) {
-    let mut out = io::stdout();
-    let _ = writeln!(out, "lines: {}", exact_or_more(e.lines));
-    let _ = writeln!(
-        out,
-        "bytes: {} ({})",
+fn estimate_text(e: Estimate) -> String {
+    format!(
+        "lines: {}\nbytes: {} ({})\n",
+        exact_or_more(e.lines),
         exact_or_more(e.bytes),
         human_bytes(e.bytes)
-    );
+    )
+}
+
+/// Write to stdout, reporting errors other than a closed pipe.
+fn print(bytes: &[u8]) -> Result<()> {
+    let mut out = io::stdout().lock();
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        r => Ok(r.context("cannot write to stdout")?),
+    }
 }
 
 /// Estimates saturate at u128::MAX; say so instead of printing it as exact.
