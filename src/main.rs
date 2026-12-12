@@ -23,6 +23,9 @@ fn main() -> Result<()> {
     if splitting && cli.output.is_none() {
         bail!("splitting with -c/-b requires -o");
     }
+    if cli.permute.len() == 1 && cli.permute[0].is_empty() {
+        bail!("nothing to permute");
+    }
     if cli.pattern.as_deref() == Some("") {
         bail!("pattern is empty");
     }

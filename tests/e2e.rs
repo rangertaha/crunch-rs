@@ -192,3 +192,9 @@ fn empty_pattern_rejected() {
     bin().args(["-t", ""]).assert().failure();
     bin().args(["-t", "", "--count"]).assert().failure();
 }
+
+#[test]
+fn empty_permute_rejected() {
+    bin().args(["-p", ""]).assert().failure();
+    bin().args(["-p", "", "--count"]).assert().failure();
+}
