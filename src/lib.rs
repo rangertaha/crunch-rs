@@ -1050,6 +1050,16 @@ mod tests {
     }
 
     #[test]
+    fn saturating_pow_handles_huge_exponents() {
+        assert_eq!(saturating_pow(3, 4), 81);
+        assert_eq!(saturating_pow(5, 0), 1);
+        assert_eq!(saturating_pow(2, 200), u128::MAX);
+        assert_eq!(saturating_pow(1, usize::MAX), 1);
+        assert_eq!(saturating_pow(0, usize::MAX), 0);
+        assert_eq!(saturating_pow(2, usize::MAX), u128::MAX);
+    }
+
+    #[test]
     fn default_finish_succeeds() {
         assert!(Collect(Vec::new()).finish().is_ok());
     }
