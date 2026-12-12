@@ -44,7 +44,7 @@ fn main() -> Result<()> {
         _ => (0, 0),
     };
     let mut sink = build_sink(&cli, max_bytes)?;
-    match run(&cli, min, max, sink.as_mut()) {
+    match run(&cli, min, max, sink.as_mut()).and_then(|()| sink.finish()) {
         // The reader went away (e.g. `| head`): stop quietly.
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         Err(e) => Err(e.into()),

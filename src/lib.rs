@@ -11,6 +11,11 @@ pub const SYMBOLS: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 /// files once a line or byte budget is reached.
 pub trait LineSink {
     fn write_line(&mut self, line: &str) -> io::Result<()>;
+
+    /// Flush buffered output so write errors are reported, not lost on drop.
+    fn finish(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Single destination: stdout or one file.
@@ -28,6 +33,10 @@ impl<W: Write> LineSink for SingleSink<W> {
     fn write_line(&mut self, line: &str) -> io::Result<()> {
         self.w.write_all(line.as_bytes())?;
         self.w.write_all(b"\n")
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.w.flush()
     }
 }
 
@@ -75,6 +84,7 @@ impl SplitSink {
     }
 
     fn open_next(&mut self) -> io::Result<()> {
+        self.finish()?;
         self.index += 1;
         let path = format!("{}.{:03}", self.base, self.index);
         self.current = Some(io::BufWriter::new(std::fs::File::create(path)?));
@@ -96,6 +106,13 @@ impl LineSink for SplitSink {
         self.lines += 1;
         self.bytes += len;
         Ok(())
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        match self.current.as_mut() {
+            Some(w) => w.flush(),
+            None => Ok(()),
+        }
     }
 }
 

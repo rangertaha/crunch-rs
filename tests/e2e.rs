@@ -115,3 +115,23 @@ fn broken_pipe_exits_quietly() {
     assert!(out.status.success(), "status: {:?}", out.status);
     assert_eq!(String::from_utf8_lossy(&out.stderr), "");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error_fails() {
+    bin()
+        .args(["1", "1", "ab", "-o", "/dev/full"])
+        .assert()
+        .failure();
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let status = std::process::Command::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .args(["1", "1", "ab"])
+        .stdout(full)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success());
+}
