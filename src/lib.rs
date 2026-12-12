@@ -907,6 +907,95 @@ mod tests {
     }
 
     #[test]
+    fn symbols_placeholder() {
+        let pos = pattern_positions("^");
+        assert_eq!(pos[0].len(), SYMBOLS.len());
+        assert_eq!(pos[0].first(), Some(&'!'));
+        assert_eq!(pos[0].last(), Some(&'~'));
+        assert_eq!(estimate_pattern(&pos, None, None).lines, 32);
+    }
+
+    #[test]
+    fn brute_zero_min_is_the_same_as_one() {
+        assert_eq!(run_brute("ab", 0, 2), run_brute("ab", 1, 2));
+        assert_eq!(
+            estimate_brute(&['a', 'b'], 0, 2, None, None),
+            estimate_brute(&['a', 'b'], 1, 2, None, None)
+        );
+    }
+
+    #[test]
+    fn empty_inputs_produce_nothing() {
+        let mut c = Collect(Vec::new());
+        generate_pattern(&[], None, None, &mut c).unwrap();
+        generate_permute(&[], &mut c).unwrap();
+        assert!(c.0.is_empty());
+        let none = Estimate { lines: 0, bytes: 0 };
+        assert_eq!(estimate_pattern(&[], None, None), none);
+        assert_eq!(estimate_brute(&[], 1, 3, None, Some(1)), none);
+        assert!(generate_brute(&[], 1, 1, None, None, &mut c).is_err());
+        assert!(pattern_start(&[vec![]], None).is_err());
+    }
+
+    #[test]
+    fn default_finish_succeeds() {
+        assert!(Collect(Vec::new()).finish().is_ok());
+    }
+
+    #[test]
+    fn pattern_start_errors_name_the_problem() {
+        let pos = pattern_positions("a%");
+        let err = pattern_start(&pos, Some("a")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("length 1"), "{err}");
+        let err = pattern_start(&pos, Some("ax")).unwrap_err();
+        assert!(err.to_string().contains("position 2"), "{err}");
+        assert_eq!(pattern_start(&pos, Some("a7")).unwrap(), Some(vec![0, 7]));
+    }
+
+    #[test]
+    fn size_parsing_edge_cases() {
+        assert_eq!(parse_size(" 5 MB ").unwrap(), 5_000_000);
+        assert_eq!(parse_size("7b").unwrap(), 7);
+        for bad in ["", "kb", "-1", "1.5mb", "5tb"] {
+            assert!(parse_size(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn split_file_bounds() {
+        // Upper bounds for 10 lines of 3 bytes split by 4 lines and/or 9
+        // bytes (the real counts are 3, 4 and 4).
+        assert_eq!(max_split_files(10, 30, 3, Some(4), None), 3);
+        assert_eq!(max_split_files(10, 30, 3, None, Some(9)), 5);
+        assert_eq!(max_split_files(10, 30, 3, Some(4), Some(9)), 7);
+        // Lines longer than the size limit: one line per file at most.
+        assert_eq!(max_split_files(10, 30, 3, None, Some(1)), 10);
+        assert_eq!(max_split_files(0, 0, 1, Some(1), None), 0);
+        assert_eq!(
+            max_split_files(u128::MAX, u128::MAX, 2, Some(1), Some(1)),
+            u128::MAX
+        );
+    }
+
+    #[test]
+    fn estimate_saturates_instead_of_overflowing() {
+        let set: Vec<char> = LOWER.chars().collect();
+        let e = estimate_brute(&set, 1, 60, None, Some(2));
+        assert_eq!(
+            e,
+            Estimate {
+                lines: u128::MAX,
+                bytes: u128::MAX
+            }
+        );
+        let e = estimate_brute(&set, 60, 60, Some(&[25; 60]), Some(60));
+        assert_eq!(e.lines, 1);
+        let e = estimate_permute(&vec!["ab".to_string(); 40]);
+        assert_eq!(e.lines, u128::MAX);
+    }
+
+    #[test]
     fn estimate_pattern_counts() {
         let e = estimate_pattern(&pattern_positions("%@"), None, None);
         assert_eq!(e.lines, 260);
