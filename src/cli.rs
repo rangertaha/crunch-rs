@@ -1,0 +1,47 @@
+use clap::Parser;
+
+/// Generate wordlists from character sets and patterns.
+#[derive(Parser)]
+#[command(name = "crunch-rs", version, about)]
+pub struct Cli {
+    /// Minimum length (required for charset mode).
+    pub min: Option<usize>,
+
+    /// Maximum length (required for charset mode).
+    pub max: Option<usize>,
+
+    /// Character set. Defaults to lowercase a-z.
+    pub charset: Option<String>,
+
+    /// Pattern: @ lowercase, , uppercase, % digits, ^ symbols, other chars literal.
+    #[arg(short = 't', long)]
+    pub pattern: Option<String>,
+
+    /// Write to a file instead of stdout.
+    #[arg(short = 'o', long)]
+    pub output: Option<String>,
+
+    /// Start generating from this string.
+    #[arg(short = 's', long)]
+    pub start: Option<String>,
+
+    /// Lines per file when splitting (requires -o).
+    #[arg(short = 'c', long)]
+    pub lines: Option<u64>,
+
+    /// Size per file when splitting, e.g. 5mb (requires -o).
+    #[arg(short = 'b', long)]
+    pub size: Option<String>,
+
+    /// Limit runs of identical characters to this many.
+    #[arg(short = 'd', long)]
+    pub dupes: Option<usize>,
+
+    /// Permute the given words or characters.
+    #[arg(short = 'p', long, num_args = 1.., value_name = "WORD")]
+    pub permute: Vec<String>,
+
+    /// Print the line count and size estimate, then exit.
+    #[arg(long)]
+    pub count: bool,
+}
