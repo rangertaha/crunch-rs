@@ -116,20 +116,23 @@ impl LineSink for SplitSink {
     }
 }
 
-/// Parse a size like `5mb`, `100kb`, `2gb` or a plain byte count into bytes.
+/// Parse a size like `5mb`, `100kib`, `2gb` or a plain byte count into bytes.
+/// kb, mb and gb are powers of 1000; kib, mib and gib are powers of 1024.
 pub fn parse_size(s: &str) -> Result<u64, String> {
+    const UNITS: [(&str, u64); 7] = [
+        ("kib", 1 << 10),
+        ("mib", 1 << 20),
+        ("gib", 1 << 30),
+        ("kb", 1_000),
+        ("mb", 1_000_000),
+        ("gb", 1_000_000_000),
+        ("b", 1),
+    ];
     let s = s.trim().to_lowercase();
-    let (num, mult) = if let Some(n) = s.strip_suffix("kb") {
-        (n, 1024)
-    } else if let Some(n) = s.strip_suffix("mb") {
-        (n, 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix("gb") {
-        (n, 1024 * 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix("b") {
-        (n, 1)
-    } else {
-        (s.as_str(), 1)
-    };
+    let (num, mult) = UNITS
+        .iter()
+        .find_map(|&(suffix, mult)| s.strip_suffix(suffix).map(|n| (n, mult)))
+        .unwrap_or((s.as_str(), 1));
     num.trim()
         .parse::<u64>()
         .ok()
@@ -531,9 +534,12 @@ mod tests {
     #[test]
     fn size_parsing() {
         assert_eq!(parse_size("500").unwrap(), 500);
-        assert_eq!(parse_size("1kb").unwrap(), 1024);
-        assert_eq!(parse_size("2mb").unwrap(), 2 * 1024 * 1024);
-        assert_eq!(parse_size("3GB").unwrap(), 3 * 1024 * 1024 * 1024);
+        assert_eq!(parse_size("1kb").unwrap(), 1000);
+        assert_eq!(parse_size("2mb").unwrap(), 2_000_000);
+        assert_eq!(parse_size("3GB").unwrap(), 3_000_000_000);
+        assert_eq!(parse_size("1kib").unwrap(), 1024);
+        assert_eq!(parse_size("2MiB").unwrap(), 2 * 1024 * 1024);
+        assert_eq!(parse_size("3gib").unwrap(), 3 * 1024 * 1024 * 1024);
         assert!(parse_size("huge").is_err());
     }
 
