@@ -14,7 +14,7 @@
 Generates wordlists from a character set and a length range, from a pattern, or from permutations of given words. Output is streamed, so the whole list is never held in memory.
 
 * Min and max length over a character set (default a-z)
-* Patterns with `-t`: @ lowercase, , uppercase, % digits, ^ symbols, other characters literal
+* Patterns with `-t`: @ lowercase (or the given charset), , uppercase, % digits, ^ symbols, other characters literal
 * Permutations of given words with `-p`
 * Start string with `-s`, duplicate-character limit with `-d`
 * Split output by lines (`-c`) or size (`-b`)
@@ -106,7 +106,7 @@ diffs the output:
 make compare
 ```
 
-Charset and pattern output matches the original byte for byte (6 of 6 cases in
+Charset and pattern output matches the original byte for byte (7 of 7 cases in
 `scripts/compare.sh`). Two differences are intentional:
 
 * Permutations (`-p`) produce the same set in a different order (Heap's algorithm).

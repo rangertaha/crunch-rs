@@ -7,9 +7,9 @@ use clap::{CommandFactory, Parser};
 
 use cli::{Args, Cli};
 use crunch_rs::{
-    Estimate, LineSink, SingleSink, SplitSink, estimate_brute, estimate_pattern, estimate_permute,
-    generate_brute, generate_pattern, generate_permute, parse_size, pattern_positions,
-    unique_chars,
+    Estimate, LineSink, SingleSink, SplitSink, brute_start, estimate_brute, estimate_pattern,
+    estimate_permute, generate_brute, generate_pattern, generate_permute, max_split_files,
+    parse_size, pattern_positions_with, pattern_start, unique_chars,
 };
 
 const BIN: &str = "crunch-rs";
@@ -46,18 +46,42 @@ fn main() -> Result<()> {
     if cli.pattern.as_deref() == Some("") {
         bail!("pattern is empty");
     }
-    if !cli.permute.is_empty() && cli.start.is_some() {
-        bail!("-s does not apply to -p");
+    if !cli.permute.is_empty() {
+        if cli.start.is_some() {
+            bail!("-s does not apply to -p");
+        }
+        if cli.dupes.is_some() {
+            bail!("-d does not apply to -p");
+        }
+        if cli.pattern.is_some() {
+            bail!("-t and -p cannot be used together");
+        }
     }
 
-    // Decide the mode and its estimate.
-    let estimate = if !cli.permute.is_empty() {
-        estimate_permute(&permute_items(&cli))
+    // Decide the mode and check its input before anything is printed or a
+    // file is created.
+    // Also the longest line in bytes, newline included.
+    let (estimate, longest) = if !cli.permute.is_empty() {
+        let items = permute_items(&cli);
+        let longest = items.iter().map(String::len).sum::<usize>() + 1;
+        (estimate_permute(&items), longest)
     } else if let Some(p) = &cli.pattern {
-        estimate_pattern(&pattern_positions(p))
+        check_pattern_range(&cli, p)?;
+        let positions = positions(&cli, p);
+        let start = pattern_start(&positions, cli.start.as_deref())?;
+        let longest = positions.iter().map(|set| max_char_len(set)).sum::<usize>() + 1;
+        (
+            estimate_pattern(&positions, start.as_deref(), cli.dupes),
+            longest,
+        )
     } else {
         let (min, max) = require_range(&cli)?;
-        estimate_brute(&charset(&cli), min, max)
+        let set = charset(&cli);
+        let start = brute_start(&set, min, max, cli.start.as_deref())?;
+        (
+            estimate_brute(&set, min, max, start.as_deref(), cli.dupes),
+            max.saturating_mul(max_char_len(&set)).saturating_add(1),
+        )
     };
 
     if cli.count {
@@ -69,7 +93,14 @@ fn main() -> Result<()> {
         (None, true) => require_range(&cli)?,
         _ => (0, 0),
     };
-    let mut sink = build_sink(&cli, max_bytes)?;
+    let files = max_split_files(
+        estimate.lines,
+        estimate.bytes,
+        longest as u128,
+        cli.lines,
+        max_bytes,
+    );
+    let mut sink = build_sink(&cli, max_bytes, files.to_string().len())?;
     match run(&cli, min, max, sink.as_mut()).and_then(|()| sink.finish()) {
         // The reader went away (e.g. `| head`): stop quietly.
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
@@ -80,6 +111,26 @@ fn main() -> Result<()> {
 
 fn charset(cli: &Cli) -> Vec<char> {
     unique_chars(cli.charset.as_deref().unwrap_or(crunch_rs::LOWER))
+}
+
+/// Pattern positions; a given charset stands in for a-z at `@`.
+fn positions(cli: &Cli, pattern: &str) -> Vec<Vec<char>> {
+    pattern_positions_with(pattern, &charset(cli))
+}
+
+/// With -t the length comes from the pattern. Min and max may be left out or
+/// given as 0, otherwise they must match it.
+fn check_pattern_range(cli: &Cli, pattern: &str) -> Result<()> {
+    let len = pattern.chars().count();
+    let given = [cli.min, cli.max];
+    if given.iter().flatten().all(|&n| n == 0) || given.iter().flatten().all(|&n| n == len) {
+        return Ok(());
+    }
+    bail!(
+        "min and max must match the pattern length {len} (or be 0), got {} and {}",
+        cli.min.map_or("none".into(), |n| n.to_string()),
+        cli.max.map_or("none".into(), |n| n.to_string())
+    );
 }
 
 /// A single `-p` argument permutes its characters; several permute the words.
@@ -98,10 +149,16 @@ fn require_range(cli: &Cli) -> Result<(usize, usize)> {
     }
 }
 
-fn build_sink(cli: &Cli, max_bytes: Option<u64>) -> Result<Box<dyn LineSink>> {
+fn max_char_len(set: &[char]) -> usize {
+    set.iter().map(|c| c.len_utf8()).max().unwrap_or(0)
+}
+
+/// `digits` is the width of the largest split file number.
+fn build_sink(cli: &Cli, max_bytes: Option<u64>, digits: usize) -> Result<Box<dyn LineSink>> {
     if cli.lines.is_some() || max_bytes.is_some() {
         let base = cli.output.as_ref().expect("checked earlier");
-        return Ok(Box::new(SplitSink::new(base, cli.lines, max_bytes)));
+        let sink = SplitSink::new(base, cli.lines, max_bytes).with_width(digits);
+        return Ok(Box::new(sink));
     }
     match &cli.output {
         Some(path) => {
@@ -116,7 +173,7 @@ fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result
     if !cli.permute.is_empty() {
         generate_permute(&permute_items(cli), sink)
     } else if let Some(p) = &cli.pattern {
-        let positions = pattern_positions(p);
+        let positions = positions(cli, p);
         generate_pattern(&positions, cli.start.as_deref(), cli.dupes, sink)
     } else {
         let set = charset(cli);
@@ -144,12 +201,13 @@ fn exact_or_more(n: u128) -> String {
     }
 }
 
+/// Powers of 1000, the same units -b reads for kb, mb and gb.
 fn human_bytes(n: u128) -> String {
     const UNITS: [&str; 9] = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
     let mut v = n as f64;
     let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1000.0;
         u += 1;
     }
     if u == 0 {

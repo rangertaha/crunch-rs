@@ -268,3 +268,162 @@ fn packaging_flags_are_exclusive() {
         .assert()
         .failure();
 }
+
+#[test]
+fn invalid_input_keeps_existing_output() {
+    let path = tmp("keep.txt");
+    for args in [
+        &["1", "1", "ab", "-s", "zz"][..],
+        &["1", "1", ""][..],
+        &["-t", "x%", "-s", "y1"][..],
+    ] {
+        fs::write(&path, "keep\n").unwrap();
+        bin().args(args).arg("-o").arg(&path).assert().failure();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep\n", "{args:?}");
+    }
+    fs::remove_file(&path).ok();
+}
+
+#[test]
+fn count_rejects_invalid_input() {
+    bin().args(["1", "2", "", "--count"]).assert().failure();
+    bin()
+        .args(["1", "1", "ab", "-s", "zz", "--count"])
+        .assert()
+        .failure();
+    bin()
+        .args(["-t", "x%", "-s", "y1", "--count"])
+        .assert()
+        .failure();
+}
+
+#[test]
+fn pattern_uses_given_charset_for_lowercase() {
+    let out = stdout_of(&["2", "2", "xy", "-t", "@%"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 20);
+    assert_eq!(lines[0], "x0");
+    assert_eq!(lines[19], "y9");
+    assert!(stdout_of(&["2", "2", "xy", "-t", "@%", "--count"]).starts_with("lines: 20\n"));
+    // Duplicate characters in the charset do not repeat lines.
+    assert_eq!(stdout_of(&["1", "1", "xx", "-t", "@"]), "x\n");
+}
+
+#[test]
+fn pattern_length_must_match_min_max() {
+    bin().args(["2", "4", "-t", "@%"]).assert().failure();
+    bin().args(["3", "3", "-t", "@%"]).assert().failure();
+    bin()
+        .args(["3", "3", "-t", "@%", "--count"])
+        .assert()
+        .failure();
+    // 0 0 and matching lengths are accepted, as is leaving them out.
+    assert_eq!(stdout_of(&["0", "0", "-t", "a%"]).lines().count(), 10);
+    assert_eq!(stdout_of(&["2", "2", "-t", "a%"]).lines().count(), 10);
+    assert_eq!(stdout_of(&["-t", "é%"]).lines().count(), 10);
+    assert_eq!(stdout_of(&["2", "2", "-t", "é%"]).lines().count(), 10);
+}
+
+#[test]
+fn pattern_with_empty_charset_fails_cleanly() {
+    let out = bin().args(["1", "1", "", "-t", "@"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("charset is empty"));
+    // The charset only replaces @, so other placeholders still work.
+    assert_eq!(stdout_of(&["1", "1", "", "-t", "%"]).lines().count(), 10);
+}
+
+/// `--count` must agree with the lines and bytes actually written.
+fn assert_count_matches(args: &[&str]) {
+    let out = stdout_of(args);
+    let mut with_count = args.to_vec();
+    with_count.push("--count");
+    let count = stdout_of(&with_count);
+    let expected = format!("lines: {}\nbytes: {} ", out.lines().count(), out.len());
+    assert!(
+        count.starts_with(&expected),
+        "{args:?}: {count} vs {expected}"
+    );
+}
+
+#[test]
+fn count_matches_output_with_start_and_dupes() {
+    for args in [
+        &["1", "2", "ab", "-s", "b"][..],
+        &["2", "2", "ab", "-d", "1"][..],
+        &["1", "3", "ab", "-s", "b", "-d", "1"][..],
+        &["1", "4", "aé€", "-s", "€a", "-d", "2"][..],
+        &["2", "3", "abc", "-s", "cc", "-d", "1"][..],
+        &["-t", "x%", "-s", "x7"][..],
+        &["-t", "@@", "-d", "1"][..],
+        &["-t", "a@a", "-d", "1"][..],
+        &["-t", "a@@é", "-d", "2", "-s", "ayzé"][..],
+        &["3", "3", "aé", "-t", "@a@", "-d", "1", "-s", "éaa"][..],
+    ] {
+        assert_count_matches(args);
+    }
+}
+
+#[test]
+fn count_size_uses_the_same_units_as_b() {
+    // 10*2 + 100*3 + 1000*4 bytes; -b reads kb as 1000 bytes.
+    let text = stdout_of(&["1", "3", "abcdefghij", "--count"]);
+    assert_eq!(text, "lines: 1110\nbytes: 4320 (4.32 KB)\n");
+    let text = stdout_of(&["1", "6", "abcdefghij", "--count"]);
+    assert!(text.ends_with("(7.65 MB)\n"), "{text}");
+}
+
+#[test]
+fn permute_rejects_options_it_cannot_apply() {
+    for extra in [&["-d", "1"][..], &["-t", "@"][..]] {
+        let out = bin().args(["-p", "a", "b"]).args(extra).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{extra:?}");
+        assert!(out.stdout.is_empty());
+    }
+}
+
+#[test]
+fn split_names_sort_in_output_order() {
+    let dir = tmp("many");
+    fs::create_dir_all(&dir).unwrap();
+    let base = dir.join("part");
+    let all = stdout_of(&["1", "4", "abcdefghij"]);
+    for split in [
+        &["-c", "10"][..],
+        &["-b", "50"][..],
+        &["-c", "10", "-b", "50"][..],
+    ] {
+        bin()
+            .args(["1", "4", "abcdefghij", "-o"])
+            .arg(&base)
+            .args(split)
+            .assert()
+            .success();
+        let mut names: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert!(names.len() > 999, "{split:?}: {}", names.len());
+        names.sort();
+        let joined: String = names
+            .iter()
+            .map(|p| fs::read_to_string(p).unwrap())
+            .collect();
+        assert_eq!(joined, all, "{split:?}");
+        for p in names {
+            fs::remove_file(p).unwrap();
+        }
+    }
+    fs::remove_dir(&dir).ok();
+    // Small runs keep three digits.
+    let base = tmp("few");
+    bin()
+        .args(["1", "1", "ab", "-c", "1", "-o"])
+        .arg(&base)
+        .assert()
+        .success();
+    for n in ["001", "002"] {
+        let p = format!("{}.{n}", base.display());
+        assert!(fs::remove_file(&p).is_ok(), "{p}");
+    }
+}
