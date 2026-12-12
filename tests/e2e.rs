@@ -427,3 +427,80 @@ fn split_names_sort_in_output_order() {
         assert!(fs::remove_file(&p).is_ok(), "{p}");
     }
 }
+
+/// Exit code and stderr of a run that is expected to fail.
+fn failure_of(args: &[&str]) -> (Option<i32>, String) {
+    let out = bin().args(args).output().unwrap();
+    assert!(out.stdout.is_empty(), "{args:?} wrote to stdout");
+    (out.status.code(), String::from_utf8(out.stderr).unwrap())
+}
+
+#[test]
+fn bad_ranges_exit_with_1() {
+    for args in [&["3", "1", "ab"][..], &["0", "0", "ab"][..]] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains("min must be <= max"), "{err}");
+    }
+    for args in [&[][..], &["2"][..]] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains("needs both min and max"), "{err}");
+    }
+}
+
+#[test]
+fn usage_errors_exit_with_2() {
+    for args in [
+        &["x", "2", "ab"][..],
+        &["1", "2", "ab", "--bogus"][..],
+        &["1", "2", "ab", "-c", "many", "-o", "x"][..],
+        &["--completions", "tcsh"][..],
+    ] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(err.contains("error:"), "{err}");
+    }
+}
+
+#[test]
+fn bad_size_and_option_errors() {
+    let (code, err) = failure_of(&["1", "1", "ab", "-b", "5tb", "-o", "x"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("invalid size: 5tb"), "{err}");
+    let (code, err) = failure_of(&["1", "1", "ab", "-c", "0", "-o", "x"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("-c and -b need a value above 0"), "{err}");
+    let (_, err) = failure_of(&["-p", "a", "-s", "a"]);
+    assert!(err.contains("-s does not apply to -p"), "{err}");
+    let (_, err) = failure_of(&["3", "3", "-t", "@%"]);
+    assert!(err.contains("pattern length 2"), "{err}");
+}
+
+#[test]
+fn version_flag() {
+    let text = stdout_of(&["--version"]);
+    assert_eq!(text, format!("crunch-rs {}\n", env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn split_by_size_keeps_lines_whole() {
+    let base = tmp("bysize");
+    bin()
+        .args(["-t", "a%", "-b", "9", "-o"])
+        .arg(&base)
+        .assert()
+        .success();
+    let parts: Vec<String> = ["001", "002", "003", "004"]
+        .iter()
+        .map(|n| fs::read_to_string(format!("{}.{n}", base.display())).unwrap())
+        .collect();
+    assert_eq!(
+        parts,
+        ["a0\na1\na2\n", "a3\na4\na5\n", "a6\na7\na8\n", "a9\n"]
+    );
+    assert!(!PathBuf::from(format!("{}.005", base.display())).exists());
+    for n in ["001", "002", "003", "004"] {
+        fs::remove_file(format!("{}.{n}", base.display())).ok();
+    }
+}
