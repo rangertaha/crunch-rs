@@ -33,7 +33,7 @@ jobs:
           if [ "$pct" -ge 90 ]; then color=brightgreen; elif [ "$pct" -ge 80 ]; then color=green; elif [ "$pct" -ge 70 ]; then color=yellowgreen; else color=yellow; fi
           printf '{"schemaVersion":1,"label":"coverage","message":"%s%%","color":"%s"}\n' "$pct" "$color" > docs/coverage.json
           cat docs/coverage.json
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: docs
 
