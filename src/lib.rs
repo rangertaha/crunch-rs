@@ -132,8 +132,9 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     };
     num.trim()
         .parse::<u64>()
-        .map(|n| n * mult)
-        .map_err(|_| format!("invalid size: {s}"))
+        .ok()
+        .and_then(|n| n.checked_mul(mult))
+        .ok_or_else(|| format!("invalid size: {s}"))
 }
 
 /// The distinct characters of a charset, in first-seen order. A repeated
@@ -534,6 +535,11 @@ mod tests {
         assert_eq!(parse_size("2mb").unwrap(), 2 * 1024 * 1024);
         assert_eq!(parse_size("3GB").unwrap(), 3 * 1024 * 1024 * 1024);
         assert!(parse_size("huge").is_err());
+    }
+
+    #[test]
+    fn size_overflow_is_an_error() {
+        assert!(parse_size("99999999999999gb").is_err());
     }
 
     #[test]
