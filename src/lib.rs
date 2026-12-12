@@ -1041,6 +1041,16 @@ mod tests {
         );
         let e = estimate_brute(&set, 60, 60, Some(&[25; 60]), Some(60));
         assert_eq!(e.lines, 1);
+        // The run-limited count from a start string saturates too.
+        let start: Vec<usize> = (0..60).map(|i| i % 2).collect();
+        let e = estimate_brute(&set, 60, 60, Some(&start), Some(2));
+        assert_eq!(
+            e,
+            Estimate {
+                lines: u128::MAX,
+                bytes: u128::MAX
+            }
+        );
         let e = estimate_permute(&vec!["ab".to_string(); 40]);
         assert_eq!(e.lines, u128::MAX);
     }
