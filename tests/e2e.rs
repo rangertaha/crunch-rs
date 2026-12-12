@@ -186,3 +186,9 @@ fn count_overflow_is_marked() {
     assert!(text.starts_with("lines: more than "), "{text}");
     assert!(text.contains("bytes: more than "), "{text}");
 }
+
+#[test]
+fn empty_pattern_rejected() {
+    bin().args(["-t", ""]).assert().failure();
+    bin().args(["-t", "", "--count"]).assert().failure();
+}
