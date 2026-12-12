@@ -175,3 +175,14 @@ fn pattern_start_string() {
 fn permute_rejects_start_string() {
     bin().args(["-p", "a", "b", "-s", "ba"]).assert().failure();
 }
+
+#[test]
+fn count_overflow_is_marked() {
+    let out = bin()
+        .args(["1", "40", "abcdefghijklmnopqrstuvwxyz0123456789", "--count"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("lines: more than "), "{text}");
+    assert!(text.contains("bytes: more than "), "{text}");
+}

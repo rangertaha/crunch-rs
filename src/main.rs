@@ -103,12 +103,26 @@ fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result
 
 fn print_estimate(e: Estimate) {
     let mut out = io::stdout();
-    let _ = writeln!(out, "lines: {}", e.lines);
-    let _ = writeln!(out, "bytes: {} ({})", e.bytes, human_bytes(e.bytes));
+    let _ = writeln!(out, "lines: {}", exact_or_more(e.lines));
+    let _ = writeln!(
+        out,
+        "bytes: {} ({})",
+        exact_or_more(e.bytes),
+        human_bytes(e.bytes)
+    );
+}
+
+/// Estimates saturate at u128::MAX; say so instead of printing it as exact.
+fn exact_or_more(n: u128) -> String {
+    if n == u128::MAX {
+        format!("more than {n}")
+    } else {
+        n.to_string()
+    }
 }
 
 fn human_bytes(n: u128) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    const UNITS: [&str; 9] = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
     let mut v = n as f64;
     let mut u = 0;
     while v >= 1024.0 && u < UNITS.len() - 1 {
