@@ -145,7 +145,9 @@ jobs:
             f {print}
           ' CHANGELOG.md > NOTES.md
           echo "--- notes ---"; cat NOTES.md
-      - uses: actions/attest-build-provenance@7668571508540a607bdfd90a87a560489fe372eb # v2.1.0
+      # Attestations are not available for private user repositories.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
         with:
           subject-path: 'dist/*'
       - uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
