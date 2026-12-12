@@ -36,7 +36,7 @@ assets = [
     ["LICENSE", "usr/share/doc/crunch-rs/LICENSE", "644"],
     ["target/dist/crunch-rs.1", "usr/share/man/man1/crunch-rs.1", "644"],
     ["target/dist/crunch-rs.bash", "usr/share/bash-completion/completions/crunch-rs", "644"],
-    ["target/dist/_crunch-rs", "usr/share/zsh/site-functions/_crunch-rs", "644"],
+    ["target/dist/_crunch-rs", "usr/share/zsh/vendor-completions/_crunch-rs", "644"],
     ["target/dist/crunch-rs.fish", "usr/share/fish/vendor_completions.d/crunch-rs.fish", "644"],
 ]
 
