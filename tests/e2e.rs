@@ -332,3 +332,34 @@ fn pattern_with_empty_charset_fails_cleanly() {
     // The charset only replaces @, so other placeholders still work.
     assert_eq!(stdout_of(&["1", "1", "", "-t", "%"]).lines().count(), 10);
 }
+
+/// `--count` must agree with the lines and bytes actually written.
+fn assert_count_matches(args: &[&str]) {
+    let out = stdout_of(args);
+    let mut with_count = args.to_vec();
+    with_count.push("--count");
+    let count = stdout_of(&with_count);
+    let expected = format!("lines: {}\nbytes: {} ", out.lines().count(), out.len());
+    assert!(
+        count.starts_with(&expected),
+        "{args:?}: {count} vs {expected}"
+    );
+}
+
+#[test]
+fn count_matches_output_with_start_and_dupes() {
+    for args in [
+        &["1", "2", "ab", "-s", "b"][..],
+        &["2", "2", "ab", "-d", "1"][..],
+        &["1", "3", "ab", "-s", "b", "-d", "1"][..],
+        &["1", "4", "aé€", "-s", "€a", "-d", "2"][..],
+        &["2", "3", "abc", "-s", "cc", "-d", "1"][..],
+        &["-t", "x%", "-s", "x7"][..],
+        &["-t", "@@", "-d", "1"][..],
+        &["-t", "a@a", "-d", "1"][..],
+        &["-t", "a@@é", "-d", "2", "-s", "ayzé"][..],
+        &["3", "3", "aé", "-t", "@a@", "-d", "1", "-s", "éaa"][..],
+    ] {
+        assert_count_matches(args);
+    }
+}

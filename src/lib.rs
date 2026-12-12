@@ -396,8 +396,8 @@ fn emit_perm(a: &[usize], words: &[String], sink: &mut dyn LineSink) -> io::Resu
     sink.write_line(&s)
 }
 
-/// Number of lines and total bytes a job would produce. Values saturate for
-/// very large runs. Estimates ignore `-d` filtering and `-s` offsets.
+/// Number of lines and total bytes a job would produce, after `-s` and `-d`.
+/// Values saturate for very large runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Estimate {
     pub lines: u128,
@@ -409,13 +409,240 @@ fn set_bytes(set: &[char]) -> u128 {
     set.iter().map(|c| c.len_utf8() as u128).sum()
 }
 
-pub fn estimate_brute(set: &[char], min: usize, max: usize) -> Estimate {
+/// Lines and text bytes (without newlines) of a set of strings.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    lines: u128,
+    bytes: u128,
+}
+
+impl Tally {
+    fn add(&mut self, o: Tally) {
+        self.lines = self.lines.saturating_add(o.lines);
+        self.bytes = self.bytes.saturating_add(o.bytes);
+    }
+
+    /// The same strings with `prefix_bytes` more text in front of each.
+    fn prefixed(self, prefix_bytes: u128) -> Tally {
+        Tally {
+            lines: self.lines,
+            bytes: self
+                .bytes
+                .saturating_add(self.lines.saturating_mul(prefix_bytes)),
+        }
+    }
+
+    fn sub(self, o: Tally) -> Tally {
+        // A saturated total stays saturated rather than shrinking.
+        let sub = |a: u128, b: u128| if a == u128::MAX { a } else { a - b };
+        Tally {
+            lines: sub(self.lines, o.lines),
+            bytes: sub(self.bytes, o.bytes),
+        }
+    }
+
+    fn estimate(self) -> Estimate {
+        Estimate {
+            lines: self.lines,
+            bytes: self.bytes.saturating_add(self.lines),
+        }
+    }
+}
+
+/// Lines and text bytes of every string over `positions` (one character set
+/// per position, odometer order) that comes at or after `start` and has no
+/// run of identical characters longer than `max_dupes`.
+///
+/// Works back from the last position, keeping for each "previous character
+/// and its run length" the tally of all valid endings, so the cost is
+/// positions x characters x run limit rather than the number of strings.
+fn tally_positions(
+    positions: &[&[char]],
+    start: Option<&[usize]>,
+    max_dupes: Option<usize>,
+) -> Tally {
+    let n = positions.len();
+    if n == 0 {
+        return Tally::default();
+    }
+    // A limit at or above the length never filters anything; without one,
+    // runs need not be tracked at all.
+    let limited = max_dupes.is_some_and(|d| d < n);
+    let d = if limited {
+        max_dupes.unwrap_or(1).max(1)
+    } else {
+        1
+    };
+    let slot = |run: usize| if limited { run } else { 1 };
+    let mut chars: Vec<char> = Vec::new();
+    for set in positions {
+        for &c in set.iter() {
+            if !chars.contains(&c) {
+                chars.push(c);
+            }
+        }
+    }
+    chars.sort_unstable();
+    let id = |c: char| chars.binary_search(&c).expect("known character");
+
+    // The start string's prefixes: last character, its run, the text bytes
+    // so far, and whether the prefix is still within the run limit.
+    struct Prefix {
+        last: usize,
+        run: usize,
+        bytes: u128,
+        ok: bool,
+    }
+    let prefixes: Vec<Prefix> = match start {
+        None => Vec::new(),
+        Some(si) => {
+            let mut out = Vec::with_capacity(n + 1);
+            let mut cur = Prefix {
+                last: usize::MAX,
+                run: 0,
+                bytes: 0,
+                ok: true,
+            };
+            for (p, &i) in si.iter().enumerate() {
+                out.push(Prefix { ..cur });
+                let c = id(positions[p][i]);
+                cur.run = if c == cur.last { cur.run + 1 } else { 1 };
+                cur.last = c;
+                cur.bytes += positions[p][i].len_utf8() as u128;
+                cur.ok &= slot(cur.run) <= d;
+            }
+            out.push(cur);
+            out
+        }
+    };
+
+    // next[c * d + (r - 1)]: endings for positions p+1.. after character c
+    // with run r. Past the last position there is exactly one, empty, ending.
+    let width = chars.len() * d;
+    let mut next = vec![Tally { lines: 1, bytes: 0 }; width];
+    let mut total = Tally::default();
+    for p in (0..n).rev() {
+        // Endings starting at p when the previous character is not repeated.
+        let pick = |x: char, run: usize, next: &[Tally]| {
+            next[id(x) * d + run - 1].prefixed(x.len_utf8() as u128)
+        };
+        let mut fresh = Tally::default();
+        for &x in positions[p] {
+            fresh.add(pick(x, 1, &next));
+        }
+        if let Some(si) = start {
+            // Strings that keep the start's first p characters and put a
+            // later character at p.
+            let pre = &prefixes[p];
+            if pre.ok {
+                for &x in &positions[p][si[p] + 1..] {
+                    let run = if id(x) == pre.last { pre.run + 1 } else { 1 };
+                    if slot(run) <= d {
+                        total.add(pick(x, slot(run), &next).prefixed(pre.bytes));
+                    }
+                }
+            }
+        } else if p == 0 {
+            total = fresh;
+        }
+        if p == 0 {
+            break;
+        }
+        let mut cur = vec![fresh; width];
+        // Without a limit every ending is allowed after any character.
+        for &x in positions[p].iter().filter(|_| limited) {
+            let c = id(x);
+            for r in 1..=d {
+                let mut t = fresh.sub(pick(x, 1, &next));
+                if r < d {
+                    t.add(pick(x, r + 1, &next));
+                }
+                cur[c * d + r - 1] = t;
+            }
+        }
+        next = cur;
+    }
+    if let Some(last) = prefixes.last()
+        && last.ok
+    {
+        total.add(Tally {
+            lines: 1,
+            bytes: last.bytes,
+        });
+    }
+    total
+}
+
+/// Strings over `b` interchangeable characters, by length, counted by the
+/// length of their final run. Grown one length at a time, so a whole
+/// `min..=max` range costs lengths x run limit.
+struct RunCounts {
+    b: u128,
+    len: usize,
+    /// ends[r - 1]: strings of length `len` whose last run is r long.
+    ends: Vec<u128>,
+}
+
+impl RunCounts {
+    fn new(b: u128) -> Self {
+        RunCounts {
+            b,
+            len: 0,
+            ends: Vec::new(),
+        }
+    }
+
+    /// Strings of length `len` with no run longer than `d`. Lengths must be
+    /// asked for in increasing order with the same `d`.
+    fn tally(&mut self, len: usize, d: usize, set_bytes: u128) -> Tally {
+        while self.len < len {
+            if self.len == 0 {
+                self.ends = vec![0; d];
+                self.ends[0] = self.b;
+            } else {
+                let all = self.ends.iter().fold(0u128, |a, &x| a.saturating_add(x));
+                self.ends.rotate_right(1);
+                self.ends[0] = all.saturating_mul(self.b.saturating_sub(1));
+            }
+            self.len += 1;
+        }
+        let lines = self.ends.iter().fold(0u128, |a, &x| a.saturating_add(x));
+        // Every character is equally common at every position, so each
+        // appears lines / b times per position.
+        let bytes = (lines / self.b)
+            .saturating_mul(set_bytes)
+            .saturating_mul(len as u128);
+        Tally { lines, bytes }
+    }
+}
+
+/// Lines and bytes of a brute-force job; `start` is from [`brute_start`].
+pub fn estimate_brute(
+    set: &[char],
+    min: usize,
+    max: usize,
+    start: Option<&[usize]>,
+    max_dupes: Option<usize>,
+) -> Estimate {
     let b = set.len() as u128;
     let set_bytes = set_bytes(set);
-    let mut lines: u128 = 0;
-    let mut bytes: u128 = 0;
-    for len in min..=max {
-        if len == 0 {
+    let mut total = Tally::default();
+    if b == 0 {
+        return total.estimate();
+    }
+    let mut runs = RunCounts::new(b);
+    for len in min.max(1)..=max {
+        let from = match start {
+            Some(si) if len < si.len() => continue,
+            Some(si) if len == si.len() => Some(si),
+            _ => None,
+        };
+        if from.is_some() {
+            total.add(tally_positions(&vec![set; len], from, max_dupes));
+            continue;
+        }
+        if let Some(d) = max_dupes.filter(|&d| d < len) {
+            total.add(runs.tally(len, d, set_bytes));
             continue;
         }
         // Each position holds every character b^(len-1) times.
@@ -423,37 +650,27 @@ pub fn estimate_brute(set: &[char], min: usize, max: usize) -> Estimate {
         for _ in 1..len {
             per_char = per_char.saturating_mul(b);
         }
-        let count = per_char.saturating_mul(b);
-        let text = per_char
-            .saturating_mul(set_bytes)
-            .saturating_mul(len as u128);
-        lines = lines.saturating_add(count);
-        bytes = bytes.saturating_add(count).saturating_add(text);
+        total.add(Tally {
+            lines: per_char.saturating_mul(b),
+            bytes: per_char
+                .saturating_mul(set_bytes)
+                .saturating_mul(len as u128),
+        });
+        if total.lines == u128::MAX && total.bytes == u128::MAX {
+            break;
+        }
     }
-    Estimate { lines, bytes }
+    total.estimate()
 }
 
-pub fn estimate_pattern(positions: &[Vec<char>]) -> Estimate {
-    let mut count: u128 = 1;
-    for p in positions {
-        count = count.saturating_mul(p.len() as u128);
-    }
-    let mut bytes = count;
-    for (i, p) in positions.iter().enumerate() {
-        // Every character of position i appears once per combination of the
-        // other positions.
-        let mut others: u128 = 1;
-        for (j, q) in positions.iter().enumerate() {
-            if i != j {
-                others = others.saturating_mul(q.len() as u128);
-            }
-        }
-        bytes = bytes.saturating_add(others.saturating_mul(set_bytes(p)));
-    }
-    Estimate {
-        lines: count,
-        bytes,
-    }
+/// Lines and bytes of a `-t` job; `start` is from [`pattern_start`].
+pub fn estimate_pattern(
+    positions: &[Vec<char>],
+    start: Option<&[usize]>,
+    max_dupes: Option<usize>,
+) -> Estimate {
+    let sets: Vec<&[char]> = positions.iter().map(Vec::as_slice).collect();
+    tally_positions(&sets, start, max_dupes).estimate()
 }
 
 pub fn estimate_permute(words: &[String]) -> Estimate {
@@ -584,7 +801,7 @@ mod tests {
 
     #[test]
     fn estimate_brute_counts() {
-        let e = estimate_brute(&['a', 'b'], 1, 2);
+        let e = estimate_brute(&['a', 'b'], 1, 2, None, None);
         assert_eq!(e.lines, 2 + 4);
         assert_eq!(e.bytes, 2 * 2 + 4 * 3);
     }
@@ -595,7 +812,7 @@ mod tests {
         let mut c = Collect(Vec::new());
         generate_brute(&set, 1, 3, None, None, &mut c).unwrap();
         let real: usize = c.0.iter().map(|l| l.len() + 1).sum();
-        let e = estimate_brute(&set, 1, 3);
+        let e = estimate_brute(&set, 1, 3, None, None);
         assert_eq!(e.lines, c.0.len() as u128);
         assert_eq!(e.bytes, real as u128);
 
@@ -603,12 +820,68 @@ mod tests {
         let mut c = Collect(Vec::new());
         generate_pattern(&pos, None, None, &mut c).unwrap();
         let real: usize = c.0.iter().map(|l| l.len() + 1).sum();
-        assert_eq!(estimate_pattern(&pos).bytes, real as u128);
+        assert_eq!(estimate_pattern(&pos, None, None).bytes, real as u128);
+    }
+
+    fn tally_of(lines: &[String]) -> Estimate {
+        Estimate {
+            lines: lines.len() as u128,
+            bytes: lines.iter().map(|l| l.len() as u128 + 1).sum(),
+        }
+    }
+
+    /// Every start string and run limit over small inputs: the estimate must
+    /// match what is generated.
+    #[test]
+    fn estimate_matches_output_with_start_and_dupes() {
+        for set in ["a", "ab", "aé€"] {
+            let set: Vec<char> = set.chars().collect();
+            for (min, max) in [(1, 1), (1, 3), (2, 4), (3, 3)] {
+                let mut starts: Vec<Option<String>> = vec![None];
+                let mut all = Collect(Vec::new());
+                generate_brute(&set, min, max, None, None, &mut all).unwrap();
+                starts.extend(all.0.into_iter().map(Some));
+                for start in &starts {
+                    for dupes in [None, Some(1), Some(2), Some(3)] {
+                        let mut c = Collect(Vec::new());
+                        generate_brute(&set, min, max, start.as_deref(), dupes, &mut c).unwrap();
+                        let si = super::brute_start(&set, min, max, start.as_deref()).unwrap();
+                        let e = estimate_brute(&set, min, max, si.as_deref(), dupes);
+                        assert_eq!(e, tally_of(&c.0), "{set:?} {min} {max} {start:?} {dupes:?}");
+                    }
+                }
+            }
+        }
+        for pattern in ["a@a", "@a@", "aa,", "é%é", "x"] {
+            let pos = pattern_positions_with(pattern, &['a', 'b', 'é']);
+            let mut all = Collect(Vec::new());
+            generate_pattern(&pos, None, None, &mut all).unwrap();
+            let mut starts: Vec<Option<String>> = vec![None];
+            starts.extend(all.0.into_iter().map(Some));
+            for start in &starts {
+                for dupes in [None, Some(1), Some(2)] {
+                    let mut c = Collect(Vec::new());
+                    generate_pattern(&pos, start.as_deref(), dupes, &mut c).unwrap();
+                    let si = pattern_start(&pos, start.as_deref()).unwrap();
+                    let e = estimate_pattern(&pos, si.as_deref(), dupes);
+                    assert_eq!(e, tally_of(&c.0), "{pattern} {start:?} {dupes:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn estimate_with_dupes_scales_to_long_lengths() {
+        // Only abab... and baba... survive a limit of 1.
+        let e = estimate_brute(&['a', 'b'], 1, 100_000, None, Some(1));
+        assert_eq!(e.lines, 200_000);
+        let e = estimate_brute(&['a', 'b'], 1, 100_000, Some(&[1, 0]), Some(1));
+        assert_eq!(e.lines, 1 + 2 * 99_998);
     }
 
     #[test]
     fn estimate_pattern_counts() {
-        let e = estimate_pattern(&pattern_positions("%@"));
+        let e = estimate_pattern(&pattern_positions("%@"), None, None);
         assert_eq!(e.lines, 260);
     }
 

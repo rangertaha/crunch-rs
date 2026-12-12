@@ -57,13 +57,13 @@ fn main() -> Result<()> {
     } else if let Some(p) = &cli.pattern {
         check_pattern_range(&cli, p)?;
         let positions = positions(&cli, p);
-        pattern_start(&positions, cli.start.as_deref())?;
-        estimate_pattern(&positions)
+        let start = pattern_start(&positions, cli.start.as_deref())?;
+        estimate_pattern(&positions, start.as_deref(), cli.dupes)
     } else {
         let (min, max) = require_range(&cli)?;
         let set = charset(&cli);
-        brute_start(&set, min, max, cli.start.as_deref())?;
-        estimate_brute(&set, min, max)
+        let start = brute_start(&set, min, max, cli.start.as_deref())?;
+        estimate_brute(&set, min, max, start.as_deref(), cli.dupes)
     };
 
     if cli.count {
