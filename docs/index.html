@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>crunch-rs</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 820px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #222; }
+  code, pre { font-family: ui-monospace, monospace; }
+  pre { background: #f4f4f4; padding: 0.8rem; overflow-x: auto; border-radius: 4px; }
+  img { max-width: 100%; border-radius: 6px; }
+  .badges img { height: 20px; vertical-align: middle; margin: 2px; border-radius: 0; }
+  table { border-collapse: collapse; }
+  td { padding: 4px; vertical-align: top; }
+  h2 { margin-top: 2rem; }
+</style>
+</head>
+<body>
+<h1>crunch-rs</h1>
+<p class="badges">
+<a href="https://github.com/rangertaha/crunch-rs/actions/workflows/release.yml"><img src="https://github.com/rangertaha/crunch-rs/actions/workflows/release.yml/badge.svg" alt="Build"></a>
+<a href="https://rangertaha.github.io/crunch-rs/"><img src="https://img.shields.io/endpoint?url=https://rangertaha.github.io/crunch-rs/coverage.json" alt="Coverage"></a>
+<a href="https://github.com/rangertaha/crunch-rs/releases/latest"><img src="https://img.shields.io/github/v/release/rangertaha/crunch-rs" alt="Release"></a>
+<a href="https://crates.io/crates/crunch-rs"><img src="https://img.shields.io/crates/v/crunch-rs.svg" alt="crates.io"></a>
+<a href="https://rangertaha.github.io/crunch-rs/"><img src="https://img.shields.io/badge/docs-site-blue.svg" alt="Docs"></a>
+<a href="https://github.com/rangertaha/crunch-rs/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
+<a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/rust-1.88%2B-orange.svg" alt="Rust 1.88+"></a>
+<a href="https://deps.rs/repo/github/rangertaha/crunch-rs"><img src="https://deps.rs/repo/github/rangertaha/crunch-rs/status.svg" alt="Dependencies"></a>
+<a href="https://github.com/rangertaha/crunch-rs/releases"><img src="https://img.shields.io/github/downloads/rangertaha/crunch-rs/total" alt="Downloads"></a>
+<a href="https://github.com/rangertaha/crunch-rs/stargazers"><img src="https://img.shields.io/github/stars/rangertaha/crunch-rs" alt="Stars"></a>
+</p>
+
+<p>Generates wordlists from a character set and a length range, from a pattern, or
+from permutations of given words. Output is streamed, so the whole list is never
+held in memory.</p>
+
+<img src="images/generate.png" alt="crunch-rs generating a wordlist">
+
+<h2>Install</h2>
+<p>From the <a href="https://github.com/rangertaha/crunch-rs/releases">Releases</a> page:</p>
+<pre>sudo dpkg -i crunch-rs_0.1.0-1_amd64.deb
+sudo rpm -i crunch-rs-0.1.0-1.x86_64.rpm</pre>
+<p>From crates.io or source:</p>
+<pre>cargo install crunch-rs
+# or
+git clone https://github.com/rangertaha/crunch-rs &amp;&amp; cd crunch-rs &amp;&amp; cargo build --release</pre>
+
+<h2>Usage</h2>
+<pre>$ crunch-rs 1 2 ab
+a
+b
+aa
+ab
+ba
+bb
+
+$ crunch-rs 0 0 -t pass%
+$ crunch-rs -p cat dog
+$ crunch-rs 1 6 abc -b 1mb -o out</pre>
+<img src="images/count.png" alt="crunch-rs count estimate">
+
+<h2>Compared with the original</h2>
+<p>A clean-room reimplementation, written from the public man page and behavior
+rather than the original source. Charset and pattern output matches the original
+byte for byte (6 of 6 comparison cases). Two differences are intentional:
+permutations produce the same set in a different order, and the symbol set uses
+different characters.</p>
+<table><tr>
+<td><strong>crunch-rs</strong><br><img src="images/rs-pattern.png" alt="crunch-rs"></td>
+<td><strong>crunch (original)</strong><br><img src="images/orig-pattern.png" alt="original crunch"></td>
+</tr></table>
+
+<p>This site is published by GitHub Pages once the repository is public.</p>
+</body>
+</html>
