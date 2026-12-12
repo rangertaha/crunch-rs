@@ -267,6 +267,11 @@ pub fn brute_start(
     if set.is_empty() {
         return Err(invalid("charset is empty".into()));
     }
+    // The shortest line must be addressable at all.
+    let first = min.max(1);
+    if first > isize::MAX as usize / std::mem::size_of::<usize>() {
+        return Err(invalid(format!("length {first} is too long to generate")));
+    }
     let Some(s) = start else {
         return Ok(None);
     };
@@ -290,6 +295,8 @@ pub fn generate_brute(
     sink: &mut dyn LineSink,
 ) -> io::Result<()> {
     let start_idx = brute_start(set, min, max, start)?;
+    let widest = set.iter().map(|c| c.len_utf8()).max().unwrap_or(1);
+    let mut line = String::new();
     for len in min..=max {
         if len == 0 {
             continue;
@@ -299,19 +306,25 @@ pub fn generate_brute(
             break;
         }
         // Skip lengths shorter than the start string.
-        let mut idx = vec![0usize; len];
-        if let Some(si) = &start_idx {
-            if len < si.len() {
-                continue;
-            }
-            if len == si.len() {
-                idx.clone_from(si);
-            }
+        if start_idx.as_ref().is_some_and(|si| len < si.len()) {
+            continue;
+        }
+        // Reserve up front so a length that cannot fit in memory is an
+        // error rather than an abort.
+        let too_long = |_| invalid(format!("length {len} is too long to generate"));
+        let mut idx = Vec::new();
+        idx.try_reserve_exact(len).map_err(too_long)?;
+        line.try_reserve(len.saturating_mul(widest))
+            .map_err(too_long)?;
+        match &start_idx {
+            Some(si) if len == si.len() => idx.extend_from_slice(si),
+            _ => idx.resize(len, 0),
         }
         loop {
-            let s: String = idx.iter().map(|&i| set[i]).collect();
-            if dupes_ok(&s, max_dupes) {
-                sink.write_line(&s)?;
+            line.clear();
+            line.extend(idx.iter().map(|&i| set[i]));
+            if dupes_ok(&line, max_dupes) {
+                sink.write_line(&line)?;
             }
             if !increment(&mut idx, set.len()) {
                 break;
@@ -1021,6 +1034,19 @@ mod tests {
         let mut sink = SplitSink::new(&base, None, Some(1 << 20));
         assert!(sink.write_line(&"x".repeat(1 << 16)).is_err());
         std::fs::remove_file(&first).unwrap();
+    }
+
+    #[test]
+    fn lengths_beyond_memory_are_errors() {
+        let mut c = Collect(Vec::new());
+        let limit = isize::MAX as usize / std::mem::size_of::<usize>();
+        // Too long to address: rejected before generating anything.
+        let err = generate_brute(&['a'], limit + 1, limit + 1, None, None, &mut c).unwrap_err();
+        assert!(err.to_string().contains("too long"), "{err}");
+        // Addressable, but no machine has that much memory.
+        let err = generate_brute(&['a'], limit, limit, None, None, &mut c).unwrap_err();
+        assert!(err.to_string().contains("too long"), "{err}");
+        assert!(c.0.is_empty());
     }
 
     #[test]

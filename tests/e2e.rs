@@ -594,3 +594,21 @@ fn single_character_charset_with_huge_max() {
         "lines: 1\nbytes: 3 (3 B)\n"
     );
 }
+
+#[test]
+fn impossible_line_length_is_an_error_not_a_panic() {
+    let max = usize::MAX.to_string();
+    let out = bin().args([&max, &max, "ab"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1), "{:?}", out.status);
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("too long"), "{err}");
+    let path = tmp("toolong.txt");
+    fs::write(&path, "keep\n").unwrap();
+    bin()
+        .args([&max, &max, "ab", "-o"])
+        .arg(&path)
+        .assert()
+        .code(1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "keep\n");
+    fs::remove_file(&path).ok();
+}
