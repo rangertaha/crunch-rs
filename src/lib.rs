@@ -18,21 +18,34 @@ pub trait LineSink {
     }
 }
 
+/// Write `line` and its newline in a single call. A buffered writer then
+/// only ever passes whole lines on, so a run killed by a signal leaves files
+/// that end on a line boundary.
+fn write_whole_line(w: &mut impl Write, scratch: &mut Vec<u8>, line: &str) -> io::Result<()> {
+    scratch.clear();
+    scratch.extend_from_slice(line.as_bytes());
+    scratch.push(b'\n');
+    w.write_all(scratch)
+}
+
 /// Single destination: stdout or one file.
 pub struct SingleSink<W: Write> {
     w: W,
+    scratch: Vec<u8>,
 }
 
 impl<W: Write> SingleSink<W> {
     pub fn new(w: W) -> Self {
-        SingleSink { w }
+        SingleSink {
+            w,
+            scratch: Vec::new(),
+        }
     }
 }
 
 impl<W: Write> LineSink for SingleSink<W> {
     fn write_line(&mut self, line: &str) -> io::Result<()> {
-        self.w.write_all(line.as_bytes())?;
-        self.w.write_all(b"\n")
+        write_whole_line(&mut self.w, &mut self.scratch, line)
     }
 
     fn finish(&mut self) -> io::Result<()> {
@@ -53,6 +66,7 @@ pub struct SplitSink {
     lines: u64,
     bytes: u64,
     current: Option<io::BufWriter<std::fs::File>>,
+    scratch: Vec<u8>,
 }
 
 impl SplitSink {
@@ -66,6 +80,7 @@ impl SplitSink {
             lines: 0,
             bytes: 0,
             current: None,
+            scratch: Vec::new(),
         }
     }
 
@@ -113,8 +128,7 @@ impl LineSink for SplitSink {
             self.open_next()?;
         }
         let w = self.current.as_mut().expect("writer open");
-        w.write_all(line.as_bytes())?;
-        w.write_all(b"\n")?;
+        write_whole_line(w, &mut self.scratch, line)?;
         self.lines += 1;
         self.bytes += len;
         Ok(())
@@ -1057,6 +1071,40 @@ mod tests {
         assert_eq!(saturating_pow(1, usize::MAX), 1);
         assert_eq!(saturating_pow(0, usize::MAX), 0);
         assert_eq!(saturating_pow(2, usize::MAX), u128::MAX);
+    }
+
+    /// Records the size of every write that reaches it.
+    struct Chunks(std::rc::Rc<std::cell::RefCell<Vec<Vec<u8>>>>);
+    impl Write for Chunks {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().push(buf.to_vec());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn buffered_writes_end_on_whole_lines() {
+        // What reaches the file when a run is killed is whatever the buffer
+        // has written so far: it must never stop inside a line.
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let w = io::BufWriter::with_capacity(16, Chunks(seen.clone()));
+        let mut sink = SingleSink::new(w);
+        for line in [
+            "x".repeat(16),
+            "y".repeat(3),
+            "z".repeat(20),
+            "w".repeat(15),
+        ] {
+            sink.write_line(&line).unwrap();
+        }
+        sink.finish().unwrap();
+        let seen = seen.borrow();
+        assert!(seen.iter().all(|c| c.ends_with(b"\n")), "{seen:?}");
+        let all: Vec<u8> = seen.concat();
+        assert_eq!(all.iter().filter(|&&b| b == b'\n').count(), 4);
     }
 
     #[test]
