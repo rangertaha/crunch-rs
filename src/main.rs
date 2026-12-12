@@ -168,6 +168,26 @@ fn ignored(_sig: i32) -> bool {
     false
 }
 
+/// A sink whose write errors say where the output was going. (Split files
+/// name themselves.)
+struct Named<S>(S, String);
+
+impl<S: LineSink> Named<S> {
+    fn error(&self, e: io::Error) -> io::Error {
+        io::Error::new(e.kind(), format!("cannot write to {}: {e}", self.1))
+    }
+}
+
+impl<S: LineSink> LineSink for Named<S> {
+    fn write_line(&mut self, line: &str) -> io::Result<()> {
+        self.0.write_line(line).map_err(|e| self.error(e))
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.0.finish().map_err(|e| self.error(e))
+    }
+}
+
 /// Passes lines on to `inner` and asks generation to stop once a signal
 /// has been caught.
 struct Stoppable<'a> {
@@ -244,9 +264,13 @@ fn build_sink(cli: &Cli, max_bytes: Option<u64>, digits: usize) -> Result<Box<dy
         Some(path) => {
             let f = std::fs::File::create(path)
                 .with_context(|| format!("cannot create {}", path.display()))?;
-            Ok(Box::new(SingleSink::new(f)))
+            let name = path.display().to_string();
+            Ok(Box::new(Named(SingleSink::new(f), name)))
         }
-        None => Ok(Box::new(SingleSink::new(io::stdout()))),
+        None => Ok(Box::new(Named(
+            SingleSink::new(io::stdout()),
+            "stdout".into(),
+        ))),
     }
 }
 

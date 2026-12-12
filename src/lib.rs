@@ -98,6 +98,8 @@ pub struct SplitSink {
     lines: u64,
     bytes: u64,
     current: Option<io::BufWriter<std::fs::File>>,
+    /// Name of the open file, for error messages.
+    path: String,
     scratch: Vec<u8>,
 }
 
@@ -116,6 +118,7 @@ impl SplitSink {
             lines: 0,
             bytes: 0,
             current: None,
+            path: String::new(),
             scratch: Vec::new(),
         }
     }
@@ -144,6 +147,10 @@ impl SplitSink {
         false
     }
 
+    fn write_error(&self, e: io::Error) -> io::Error {
+        io::Error::new(e.kind(), format!("cannot write to {}: {e}", self.path))
+    }
+
     fn open_next(&mut self) -> io::Result<()> {
         self.finish()?;
         self.index += 1;
@@ -154,6 +161,7 @@ impl SplitSink {
             io::Error::new(e.kind(), format!("cannot create {shown}: {e}"))
         })?;
         self.current = Some(io::BufWriter::new(file));
+        self.path = std::path::Path::new(&path).display().to_string();
         self.lines = 0;
         self.bytes = 0;
         Ok(())
@@ -167,7 +175,7 @@ impl LineSink for SplitSink {
             self.open_next()?;
         }
         let w = self.current.as_mut().expect("writer open");
-        write_whole_line(w, &mut self.scratch, line)?;
+        write_whole_line(w, &mut self.scratch, line).map_err(|e| self.write_error(e))?;
         self.lines += 1;
         self.bytes += len;
         Ok(())
@@ -175,7 +183,7 @@ impl LineSink for SplitSink {
 
     fn finish(&mut self) -> io::Result<()> {
         match self.current.as_mut() {
-            Some(w) => w.flush(),
+            Some(w) => w.flush().map_err(|e| self.write_error(e)),
             None => Ok(()),
         }
     }

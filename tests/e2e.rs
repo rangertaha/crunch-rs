@@ -698,3 +698,34 @@ fn output_paths_need_not_be_utf8() {
         fs::remove_file(&part).unwrap();
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn disk_full_errors_name_the_file() {
+    let raw = || std::process::Command::new(assert_cmd::cargo::cargo_bin("crunch-rs"));
+    let err_of = |cmd: &mut std::process::Command| {
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let err = err_of(raw().args(["1", "1", "ab", "-o", "/dev/full"]));
+    assert!(err.contains("cannot write to /dev/full"), "{err}");
+
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let err = err_of(raw().args(["1", "1", "ab"]).stdout(full));
+    assert!(err.contains("cannot write to stdout"), "{err}");
+
+    // The disk fills up while the second split file is being written.
+    let base = tmp("full-split");
+    let second = format!("{}.002", base.display());
+    std::os::unix::fs::symlink("/dev/full", &second).unwrap();
+    let err = err_of(raw().args(["1", "3", "ab", "-c", "4", "-o"]).arg(&base));
+    fs::remove_file(&second).unwrap();
+    let first = format!("{}.001", base.display());
+    assert_eq!(fs::read_to_string(&first).unwrap(), "a\nb\naa\nab\n");
+    fs::remove_file(&first).unwrap();
+    assert!(err.contains(&format!("cannot write to {second}")), "{err}");
+}
