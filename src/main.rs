@@ -2,7 +2,7 @@ mod cli;
 
 use std::io::{self, Write};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 
 use cli::Cli;
@@ -94,7 +94,7 @@ fn build_sink(cli: &Cli, max_bytes: Option<u64>) -> Result<Box<dyn LineSink>> {
     }
     match &cli.output {
         Some(path) => {
-            let f = std::fs::File::create(path)?;
+            let f = std::fs::File::create(path).with_context(|| format!("cannot create {path}"))?;
             Ok(Box::new(SingleSink::new(io::BufWriter::new(f))))
         }
         None => Ok(Box::new(SingleSink::new(io::BufWriter::new(io::stdout())))),

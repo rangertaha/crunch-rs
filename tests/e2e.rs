@@ -212,3 +212,17 @@ fn zero_limits_rejected() {
     assert!(!PathBuf::from(format!("{}.001", base.display())).exists());
     bin().args(["2", "2", "ab", "-d", "0"]).assert().failure();
 }
+
+#[test]
+fn output_error_names_the_file() {
+    for extra in [&[][..], &["-c", "1"][..]] {
+        let out = bin()
+            .args(["1", "1", "ab", "-o", "/nonexistent-dir/out"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("/nonexistent-dir/out"), "{err}");
+    }
+}

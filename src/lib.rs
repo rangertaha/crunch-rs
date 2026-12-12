@@ -87,7 +87,9 @@ impl SplitSink {
         self.finish()?;
         self.index += 1;
         let path = format!("{}.{:03}", self.base, self.index);
-        self.current = Some(io::BufWriter::new(std::fs::File::create(path)?));
+        let file = std::fs::File::create(&path)
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot create {path}: {e}")))?;
+        self.current = Some(io::BufWriter::new(file));
         self.lines = 0;
         self.bytes = 0;
         Ok(())
