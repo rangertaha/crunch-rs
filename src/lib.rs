@@ -937,6 +937,56 @@ mod tests {
         assert!(pattern_start(&[vec![]], None).is_err());
     }
 
+    /// A sink whose writes fail after `ok` lines.
+    struct FailAfter(usize);
+    impl LineSink for FailAfter {
+        fn write_line(&mut self, _line: &str) -> io::Result<()> {
+            if self.0 == 0 {
+                return Err(io::Error::other("disk full"));
+            }
+            self.0 -= 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_errors_stop_generation() {
+        let words = vec!["a".to_string(), "b".to_string()];
+        for ok in [0, 1] {
+            let pos = pattern_positions("%");
+            assert!(generate_pattern(&pos, None, None, &mut FailAfter(ok)).is_err());
+            assert!(generate_permute(&words, &mut FailAfter(ok)).is_err());
+            assert!(generate_brute(&['a', 'b'], 1, 1, None, None, &mut FailAfter(ok)).is_err());
+        }
+        let pos = pattern_positions("%");
+        let mut c = Collect(Vec::new());
+        assert!(generate_pattern(&pos, Some("x"), None, &mut c).is_err());
+        assert!(c.0.is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn split_sink_reports_write_errors() {
+        let base = std::env::temp_dir().join(format!("crunch-rs-unit-{}-full", std::process::id()));
+        let base = base.to_str().unwrap().to_string();
+        let first = format!("{base}.001");
+        std::os::unix::fs::symlink("/dev/full", &first).unwrap();
+        // The buffered line only fails when the first file is closed, either
+        // on rollover or at the end.
+        let mut sink = SplitSink::new(&base, Some(1), None);
+        sink.write_line("a").unwrap();
+        let err = sink.write_line("b").unwrap_err();
+        let _ = std::fs::remove_file(format!("{base}.002"));
+        assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+        let mut sink = SplitSink::new(&base, Some(5), None);
+        sink.write_line("a").unwrap();
+        assert!(sink.finish().is_err());
+        // A line bigger than the buffer fails on the write itself.
+        let mut sink = SplitSink::new(&base, None, Some(1 << 20));
+        assert!(sink.write_line(&"x".repeat(1 << 16)).is_err());
+        std::fs::remove_file(&first).unwrap();
+    }
+
     #[test]
     fn default_finish_succeeds() {
         assert!(Collect(Vec::new()).finish().is_ok());
