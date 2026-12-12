@@ -134,6 +134,23 @@ fn write_error_fails() {
         .status()
         .unwrap();
     assert!(!status.success());
+    for args in [
+        &["--man"][..],
+        &["--completions", "bash"][..],
+        &["1", "1", "ab", "--count"][..],
+    ] {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let status = std::process::Command::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+            .args(args)
+            .stdout(full)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(1), "{args:?}");
+    }
 }
 
 #[test]
