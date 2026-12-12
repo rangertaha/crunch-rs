@@ -296,3 +296,39 @@ fn count_rejects_invalid_input() {
         .assert()
         .failure();
 }
+
+#[test]
+fn pattern_uses_given_charset_for_lowercase() {
+    let out = stdout_of(&["2", "2", "xy", "-t", "@%"]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 20);
+    assert_eq!(lines[0], "x0");
+    assert_eq!(lines[19], "y9");
+    assert!(stdout_of(&["2", "2", "xy", "-t", "@%", "--count"]).starts_with("lines: 20\n"));
+    // Duplicate characters in the charset do not repeat lines.
+    assert_eq!(stdout_of(&["1", "1", "xx", "-t", "@"]), "x\n");
+}
+
+#[test]
+fn pattern_length_must_match_min_max() {
+    bin().args(["2", "4", "-t", "@%"]).assert().failure();
+    bin().args(["3", "3", "-t", "@%"]).assert().failure();
+    bin()
+        .args(["3", "3", "-t", "@%", "--count"])
+        .assert()
+        .failure();
+    // 0 0 and matching lengths are accepted, as is leaving them out.
+    assert_eq!(stdout_of(&["0", "0", "-t", "a%"]).lines().count(), 10);
+    assert_eq!(stdout_of(&["2", "2", "-t", "a%"]).lines().count(), 10);
+    assert_eq!(stdout_of(&["-t", "é%"]).lines().count(), 10);
+    assert_eq!(stdout_of(&["2", "2", "-t", "é%"]).lines().count(), 10);
+}
+
+#[test]
+fn pattern_with_empty_charset_fails_cleanly() {
+    let out = bin().args(["1", "1", "", "-t", "@"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("charset is empty"));
+    // The charset only replaces @, so other placeholders still work.
+    assert_eq!(stdout_of(&["1", "1", "", "-t", "%"]).lines().count(), 10);
+}

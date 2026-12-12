@@ -31,6 +31,7 @@ fn matches_original() {
         &["2", "2", "abc"],
         &["3", "3", "-t", "@@%"],
         &["5", "5", "-t", "pass%"],
+        &["3", "3", "xyz", "-t", "@@%"],
     ];
     for args in cases {
         let a = run("crunch".as_ref(), args);

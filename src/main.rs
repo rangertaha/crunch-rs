@@ -9,7 +9,7 @@ use cli::{Args, Cli};
 use crunch_rs::{
     Estimate, LineSink, SingleSink, SplitSink, brute_start, estimate_brute, estimate_pattern,
     estimate_permute, generate_brute, generate_pattern, generate_permute, parse_size,
-    pattern_positions, pattern_start, unique_chars,
+    pattern_positions_with, pattern_start, unique_chars,
 };
 
 const BIN: &str = "crunch-rs";
@@ -55,7 +55,8 @@ fn main() -> Result<()> {
     let estimate = if !cli.permute.is_empty() {
         estimate_permute(&permute_items(&cli))
     } else if let Some(p) = &cli.pattern {
-        let positions = pattern_positions(p);
+        check_pattern_range(&cli, p)?;
+        let positions = positions(&cli, p);
         pattern_start(&positions, cli.start.as_deref())?;
         estimate_pattern(&positions)
     } else {
@@ -85,6 +86,26 @@ fn main() -> Result<()> {
 
 fn charset(cli: &Cli) -> Vec<char> {
     unique_chars(cli.charset.as_deref().unwrap_or(crunch_rs::LOWER))
+}
+
+/// Pattern positions; a given charset stands in for a-z at `@`.
+fn positions(cli: &Cli, pattern: &str) -> Vec<Vec<char>> {
+    pattern_positions_with(pattern, &charset(cli))
+}
+
+/// With -t the length comes from the pattern. Min and max may be left out or
+/// given as 0, otherwise they must match it.
+fn check_pattern_range(cli: &Cli, pattern: &str) -> Result<()> {
+    let len = pattern.chars().count();
+    let given = [cli.min, cli.max];
+    if given.iter().flatten().all(|&n| n == 0) || given.iter().flatten().all(|&n| n == len) {
+        return Ok(());
+    }
+    bail!(
+        "min and max must match the pattern length {len} (or be 0), got {} and {}",
+        cli.min.map_or("none".into(), |n| n.to_string()),
+        cli.max.map_or("none".into(), |n| n.to_string())
+    );
 }
 
 /// A single `-p` argument permutes its characters; several permute the words.
@@ -121,7 +142,7 @@ fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result
     if !cli.permute.is_empty() {
         generate_permute(&permute_items(cli), sink)
     } else if let Some(p) = &cli.pattern {
-        let positions = pattern_positions(p);
+        let positions = positions(cli, p);
         generate_pattern(&positions, cli.start.as_deref(), cli.dupes, sink)
     } else {
         let set = charset(cli);

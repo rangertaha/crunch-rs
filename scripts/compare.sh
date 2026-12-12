@@ -41,6 +41,7 @@ run_case "charset with start" 2 2 ab -s ba
 run_case "pattern @@%" 3 3 -t "@@%"
 run_case "pattern literals" 5 5 -t "pass%"
 run_case "pattern uppercase+digit" 3 3 -t "A%!"
+run_case "pattern with charset" 3 3 xyz -t "@@%"
 
 echo
 echo "matched: $pass  differing: $diffs"

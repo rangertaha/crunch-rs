@@ -155,9 +155,9 @@ pub fn unique_chars(s: &str) -> Vec<char> {
 }
 
 /// Build the set of characters for one pattern placeholder.
-fn class_for(c: char) -> Option<Vec<char>> {
+fn class_for(c: char, lower: &[char]) -> Option<Vec<char>> {
     match c {
-        '@' => Some(LOWER.chars().collect()),
+        '@' => Some(lower.to_vec()),
         ',' => Some(UPPER.chars().collect()),
         '%' => Some(DIGITS.chars().collect()),
         '^' => Some(SYMBOLS.chars().collect()),
@@ -168,9 +168,14 @@ fn class_for(c: char) -> Option<Vec<char>> {
 /// Turn a `-t` pattern into per-position character sets. A literal character
 /// becomes a single-element set.
 pub fn pattern_positions(pattern: &str) -> Vec<Vec<char>> {
+    pattern_positions_with(pattern, &LOWER.chars().collect::<Vec<_>>())
+}
+
+/// Like [`pattern_positions`], with `@` standing for `lower` instead of a-z.
+pub fn pattern_positions_with(pattern: &str, lower: &[char]) -> Vec<Vec<char>> {
     pattern
         .chars()
-        .map(|c| class_for(c).unwrap_or_else(|| vec![c]))
+        .map(|c| class_for(c, lower).unwrap_or_else(|| vec![c]))
         .collect()
 }
 
@@ -285,12 +290,15 @@ pub fn generate_brute(
     Ok(())
 }
 
-/// Check that `start` matches a `-t` pattern and return it as indices into
-/// each position's character set.
+/// Check that no pattern position is empty and that `start` matches the
+/// pattern. Returns `start` as indices into each position's character set.
 pub fn pattern_start(
     positions: &[Vec<char>],
     start: Option<&str>,
 ) -> io::Result<Option<Vec<usize>>> {
+    if positions.iter().any(Vec::is_empty) {
+        return Err(invalid("charset is empty".into()));
+    }
     let Some(s) = start else {
         return Ok(None);
     };

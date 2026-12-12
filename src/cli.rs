@@ -13,7 +13,8 @@ pub struct Cli {
     /// Character set. Defaults to lowercase a-z.
     pub charset: Option<String>,
 
-    /// Pattern: @ lowercase, , uppercase, % digits, ^ symbols, other chars literal.
+    /// Pattern: @ lowercase (or CHARSET), , uppercase, % digits, ^ symbols, other chars
+    /// literal. MIN and MAX may be omitted or 0, otherwise they must match its length.
     #[arg(short = 't', long)]
     pub pattern: Option<String>,
 
