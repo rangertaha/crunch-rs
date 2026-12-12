@@ -46,3 +46,21 @@ pub struct Cli {
     #[arg(long)]
     pub count: bool,
 }
+
+/// What the binary parses: the documented options plus hidden packaging
+/// flags. The man page and completions are rendered from [`Cli`] alone, so the
+/// hidden flags never show up in them.
+#[derive(Parser)]
+#[command(name = "crunch-rs", version, about)]
+pub struct Args {
+    #[command(flatten)]
+    pub cli: Cli,
+
+    /// Print the man page and exit.
+    #[arg(long, hide = true, exclusive = true)]
+    pub man: bool,
+
+    /// Print shell completions for SHELL and exit.
+    #[arg(long, hide = true, exclusive = true, value_name = "SHELL")]
+    pub completions: Option<clap_complete::Shell>,
+}

@@ -3,17 +3,28 @@ mod cli;
 use std::io::{self, Write};
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 
-use cli::Cli;
+use cli::{Args, Cli};
 use crunch_rs::{
     Estimate, LineSink, SingleSink, SplitSink, estimate_brute, estimate_pattern, estimate_permute,
     generate_brute, generate_pattern, generate_permute, parse_size, pattern_positions,
     unique_chars,
 };
 
+const BIN: &str = "crunch-rs";
+
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let args = Args::parse();
+    if args.man {
+        clap_mangen::Man::new(Cli::command()).render(&mut io::stdout())?;
+        return Ok(());
+    }
+    if let Some(shell) = args.completions {
+        clap_complete::generate(shell, &mut Cli::command(), BIN, &mut io::stdout());
+        return Ok(());
+    }
+    let cli = args.cli;
 
     let max_bytes = match &cli.size {
         Some(s) => Some(parse_size(s).map_err(anyhow::Error::msg)?),

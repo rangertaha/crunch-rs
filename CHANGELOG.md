@@ -17,7 +17,7 @@ All notable changes to this project are kept here. The format follows
 - Output to a file with -o, split by lines with -c or by size with -b.
 - Line count and size estimate with --count.
 - Streaming output, so the whole list is never held in memory.
-- Man page and shell completions generated at build time.
+- Man page and bash, zsh and fish completions in the .deb, .rpm and release tarballs.
 
 ### Fixed
 
@@ -26,6 +26,7 @@ All notable changes to this project are kept here. The format follows
   length or characters) is an error instead of being silently ignored.
 - -b now reads kb, mb and gb as powers of 1000 and accepts kib, mib and gib
   for powers of 1024, matching crunch.
+- The aarch64 tarball now includes the man page and completions.
 
 [Unreleased]: https://github.com/rangertaha/crunch-rs/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/rangertaha/crunch-rs/releases/tag/v0.1.0
