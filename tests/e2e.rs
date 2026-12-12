@@ -95,3 +95,23 @@ fn split_by_lines() {
 fn split_requires_output() {
     bin().args(["1", "2", "ab", "-c", "2"]).assert().failure();
 }
+
+#[test]
+fn broken_pipe_exits_quietly() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command as StdCommand, Stdio};
+    let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .args(["1", "6", "abcdef"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert_eq!(first, "a\n");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "status: {:?}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}

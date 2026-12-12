@@ -173,13 +173,17 @@ fn increment(idx: &mut [usize], base: usize) -> bool {
     false
 }
 
-fn start_indices(start: &str, set: &[char]) -> Result<Vec<usize>, String> {
+fn invalid(msg: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+fn start_indices(start: &str, set: &[char]) -> io::Result<Vec<usize>> {
     start
         .chars()
         .map(|c| {
             set.iter()
                 .position(|&x| x == c)
-                .ok_or_else(|| format!("start character {c:?} is not in the charset"))
+                .ok_or_else(|| invalid(format!("start character {c:?} is not in the charset")))
         })
         .collect()
 }
@@ -192,9 +196,9 @@ pub fn generate_brute(
     start: Option<&str>,
     max_dupes: Option<usize>,
     sink: &mut dyn LineSink,
-) -> Result<(), String> {
+) -> io::Result<()> {
     if set.is_empty() {
-        return Err("charset is empty".into());
+        return Err(invalid("charset is empty".into()));
     }
     let start_len = start.map(str::chars).map(Iterator::count);
     for len in min..=max {
@@ -216,7 +220,7 @@ pub fn generate_brute(
         loop {
             let s: String = idx.iter().map(|&i| set[i]).collect();
             if dupes_ok(&s, max_dupes) {
-                sink.write_line(&s).map_err(|e| e.to_string())?;
+                sink.write_line(&s)?;
             }
             if !increment(&mut idx, set.len()) {
                 break;
@@ -231,7 +235,7 @@ pub fn generate_pattern(
     positions: &[Vec<char>],
     max_dupes: Option<usize>,
     sink: &mut dyn LineSink,
-) -> Result<(), String> {
+) -> io::Result<()> {
     if positions.is_empty() {
         return Ok(());
     }
@@ -243,7 +247,7 @@ pub fn generate_pattern(
             .map(|(p, &i)| positions[p][i])
             .collect();
         if dupes_ok(&s, max_dupes) {
-            sink.write_line(&s).map_err(|e| e.to_string())?;
+            sink.write_line(&s)?;
         }
         let mut carry = true;
         for p in (0..positions.len()).rev() {
@@ -262,7 +266,7 @@ pub fn generate_pattern(
 }
 
 /// Generate all permutations of the given words, concatenated.
-pub fn generate_permute(words: &[String], sink: &mut dyn LineSink) -> Result<(), String> {
+pub fn generate_permute(words: &[String], sink: &mut dyn LineSink) -> io::Result<()> {
     let n = words.len();
     if n == 0 {
         return Ok(());
@@ -290,9 +294,9 @@ pub fn generate_permute(words: &[String], sink: &mut dyn LineSink) -> Result<(),
     Ok(())
 }
 
-fn emit_perm(a: &[usize], words: &[String], sink: &mut dyn LineSink) -> Result<(), String> {
+fn emit_perm(a: &[usize], words: &[String], sink: &mut dyn LineSink) -> io::Result<()> {
     let s: String = a.iter().map(|&i| words[i].as_str()).collect();
-    sink.write_line(&s).map_err(|e| e.to_string())
+    sink.write_line(&s)
 }
 
 /// Number of lines and total bytes a job would produce. Values saturate for

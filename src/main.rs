@@ -39,9 +39,17 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    let (min, max) = match (&cli.pattern, cli.permute.is_empty()) {
+        (None, true) => require_range(&cli)?,
+        _ => (0, 0),
+    };
     let mut sink = build_sink(&cli, max_bytes)?;
-    run(&cli, sink.as_mut())?;
-    Ok(())
+    match run(&cli, min, max, sink.as_mut()) {
+        // The reader went away (e.g. `| head`): stop quietly.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e.into()),
+        Ok(()) => Ok(()),
+    }
 }
 
 fn charset(cli: &Cli) -> String {
@@ -72,19 +80,16 @@ fn build_sink(cli: &Cli, max_bytes: Option<u64>) -> Result<Box<dyn LineSink>> {
     }
 }
 
-fn run(cli: &Cli, sink: &mut dyn LineSink) -> Result<()> {
+fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result<()> {
     if !cli.permute.is_empty() {
-        generate_permute(&cli.permute, sink).map_err(anyhow::Error::msg)?;
+        generate_permute(&cli.permute, sink)
     } else if let Some(p) = &cli.pattern {
         let positions = pattern_positions(p);
-        generate_pattern(&positions, cli.dupes, sink).map_err(anyhow::Error::msg)?;
+        generate_pattern(&positions, cli.dupes, sink)
     } else {
-        let (min, max) = require_range(cli)?;
         let set: Vec<char> = charset(cli).chars().collect();
         generate_brute(&set, min, max, cli.start.as_deref(), cli.dupes, sink)
-            .map_err(anyhow::Error::msg)?;
     }
-    Ok(())
 }
 
 fn print_estimate(e: Estimate) {
