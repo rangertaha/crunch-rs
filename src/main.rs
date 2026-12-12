@@ -170,12 +170,13 @@ fn exact_or_more(n: u128) -> String {
     }
 }
 
+/// Powers of 1000, the same units -b reads for kb, mb and gb.
 fn human_bytes(n: u128) -> String {
     const UNITS: [&str; 9] = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
     let mut v = n as f64;
     let mut u = 0;
-    while v >= 1024.0 && u < UNITS.len() - 1 {
-        v /= 1024.0;
+    while v >= 1000.0 && u < UNITS.len() - 1 {
+        v /= 1000.0;
         u += 1;
     }
     if u == 0 {

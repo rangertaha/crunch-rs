@@ -30,6 +30,7 @@ All notable changes to this project are kept here. The format follows
   does not match the pattern length is an error instead of being ignored.
 - --count now takes -s and -d into account, so it matches the lines and
   bytes actually written.
+- --count shows sizes in the same powers of 1000 that -b uses.
 - The aarch64 tarball now includes the man page and completions.
 
 [Unreleased]: https://github.com/rangertaha/crunch-rs/compare/v0.1.0...HEAD

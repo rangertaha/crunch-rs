@@ -363,3 +363,12 @@ fn count_matches_output_with_start_and_dupes() {
         assert_count_matches(args);
     }
 }
+
+#[test]
+fn count_size_uses_the_same_units_as_b() {
+    // 10*2 + 100*3 + 1000*4 bytes; -b reads kb as 1000 bytes.
+    let text = stdout_of(&["1", "3", "abcdefghij", "--count"]);
+    assert_eq!(text, "lines: 1110\nbytes: 4320 (4.32 KB)\n");
+    let text = stdout_of(&["1", "6", "abcdefghij", "--count"]);
+    assert!(text.ends_with("(7.65 MB)\n"), "{text}");
+}
