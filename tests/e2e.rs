@@ -226,3 +226,45 @@ fn output_error_names_the_file() {
         assert!(err.contains("/nonexistent-dir/out"), "{err}");
     }
 }
+
+fn stdout_of(args: &[&str]) -> String {
+    let out = bin().args(args).output().unwrap();
+    assert!(out.status.success(), "{args:?} failed");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn man_page_flag() {
+    let man = stdout_of(&["--man"]);
+    assert!(man.contains(".TH crunch-rs 1"), "{man}");
+    assert!(man.contains("count"));
+    assert!(!man.contains("completions") && !man.contains("\\-\\-man"));
+}
+
+#[test]
+fn completions_flag() {
+    for shell in ["bash", "zsh", "fish"] {
+        let text = stdout_of(&["--completions", shell]);
+        assert!(text.contains("crunch-rs"), "{shell}");
+        assert!(text.contains("count"), "{shell}");
+        assert!(
+            !text.contains("completions") && !text.contains("-man"),
+            "{shell}: {text}"
+        );
+    }
+}
+
+#[test]
+fn packaging_flags_hidden_from_help() {
+    let help = stdout_of(&["--help"]);
+    assert!(!help.contains("--man") && !help.contains("--completions"));
+}
+
+#[test]
+fn packaging_flags_are_exclusive() {
+    bin().args(["1", "1", "ab", "--man"]).assert().failure();
+    bin()
+        .args(["--completions", "bash", "--count"])
+        .assert()
+        .failure();
+}
