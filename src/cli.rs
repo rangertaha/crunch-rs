@@ -29,7 +29,8 @@ pub struct Cli {
     #[arg(short = 'c', long)]
     pub lines: Option<u64>,
 
-    /// Size per file when splitting, e.g. 5mb (requires -o).
+    /// Size per file when splitting, e.g. 5mb or 5mib (requires -o).
+    /// kb, mb, gb are powers of 1000; kib, mib, gib are powers of 1024.
     #[arg(short = 'b', long)]
     pub size: Option<String>,
 

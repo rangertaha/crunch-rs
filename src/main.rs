@@ -2,13 +2,14 @@ mod cli;
 
 use std::io::{self, Write};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 
 use cli::Cli;
 use crunch_rs::{
     Estimate, LineSink, SingleSink, SplitSink, estimate_brute, estimate_pattern, estimate_permute,
     generate_brute, generate_pattern, generate_permute, parse_size, pattern_positions,
+    unique_chars,
 };
 
 fn main() -> Result<()> {
@@ -18,20 +19,34 @@ fn main() -> Result<()> {
         Some(s) => Some(parse_size(s).map_err(anyhow::Error::msg)?),
         None => None,
     };
+    if cli.lines == Some(0) || max_bytes == Some(0) {
+        bail!("-c and -b need a value above 0");
+    }
+    if cli.dupes == Some(0) {
+        bail!("-d needs a value above 0");
+    }
     let splitting = cli.lines.is_some() || max_bytes.is_some();
     if splitting && cli.output.is_none() {
         bail!("splitting with -c/-b requires -o");
     }
+    if cli.permute.len() == 1 && cli.permute[0].is_empty() {
+        bail!("nothing to permute");
+    }
+    if cli.pattern.as_deref() == Some("") {
+        bail!("pattern is empty");
+    }
+    if !cli.permute.is_empty() && cli.start.is_some() {
+        bail!("-s does not apply to -p");
+    }
 
     // Decide the mode and its estimate.
     let estimate = if !cli.permute.is_empty() {
-        estimate_permute(&cli.permute)
+        estimate_permute(&permute_items(&cli))
     } else if let Some(p) = &cli.pattern {
         estimate_pattern(&pattern_positions(p))
     } else {
         let (min, max) = require_range(&cli)?;
-        let set_size = charset(&cli).chars().count();
-        estimate_brute(set_size, min, max)
+        estimate_brute(&charset(&cli), min, max)
     };
 
     if cli.count {
@@ -39,15 +54,29 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    let (min, max) = match (&cli.pattern, cli.permute.is_empty()) {
+        (None, true) => require_range(&cli)?,
+        _ => (0, 0),
+    };
     let mut sink = build_sink(&cli, max_bytes)?;
-    run(&cli, sink.as_mut())?;
-    Ok(())
+    match run(&cli, min, max, sink.as_mut()).and_then(|()| sink.finish()) {
+        // The reader went away (e.g. `| head`): stop quietly.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        Err(e) => Err(e.into()),
+        Ok(()) => Ok(()),
+    }
 }
 
-fn charset(cli: &Cli) -> String {
-    cli.charset
-        .clone()
-        .unwrap_or_else(|| crunch_rs::LOWER.to_string())
+fn charset(cli: &Cli) -> Vec<char> {
+    unique_chars(cli.charset.as_deref().unwrap_or(crunch_rs::LOWER))
+}
+
+/// A single `-p` argument permutes its characters; several permute the words.
+fn permute_items(cli: &Cli) -> Vec<String> {
+    match cli.permute.as_slice() {
+        [one] => one.chars().map(String::from).collect(),
+        many => many.to_vec(),
+    }
 }
 
 fn require_range(cli: &Cli) -> Result<(usize, usize)> {
@@ -65,36 +94,47 @@ fn build_sink(cli: &Cli, max_bytes: Option<u64>) -> Result<Box<dyn LineSink>> {
     }
     match &cli.output {
         Some(path) => {
-            let f = std::fs::File::create(path)?;
+            let f = std::fs::File::create(path).with_context(|| format!("cannot create {path}"))?;
             Ok(Box::new(SingleSink::new(io::BufWriter::new(f))))
         }
         None => Ok(Box::new(SingleSink::new(io::BufWriter::new(io::stdout())))),
     }
 }
 
-fn run(cli: &Cli, sink: &mut dyn LineSink) -> Result<()> {
+fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result<()> {
     if !cli.permute.is_empty() {
-        generate_permute(&cli.permute, sink).map_err(anyhow::Error::msg)?;
+        generate_permute(&permute_items(cli), sink)
     } else if let Some(p) = &cli.pattern {
         let positions = pattern_positions(p);
-        generate_pattern(&positions, cli.dupes, sink).map_err(anyhow::Error::msg)?;
+        generate_pattern(&positions, cli.start.as_deref(), cli.dupes, sink)
     } else {
-        let (min, max) = require_range(cli)?;
-        let set: Vec<char> = charset(cli).chars().collect();
+        let set = charset(cli);
         generate_brute(&set, min, max, cli.start.as_deref(), cli.dupes, sink)
-            .map_err(anyhow::Error::msg)?;
     }
-    Ok(())
 }
 
 fn print_estimate(e: Estimate) {
     let mut out = io::stdout();
-    let _ = writeln!(out, "lines: {}", e.lines);
-    let _ = writeln!(out, "bytes: {} ({})", e.bytes, human_bytes(e.bytes));
+    let _ = writeln!(out, "lines: {}", exact_or_more(e.lines));
+    let _ = writeln!(
+        out,
+        "bytes: {} ({})",
+        exact_or_more(e.bytes),
+        human_bytes(e.bytes)
+    );
+}
+
+/// Estimates saturate at u128::MAX; say so instead of printing it as exact.
+fn exact_or_more(n: u128) -> String {
+    if n == u128::MAX {
+        format!("more than {n}")
+    } else {
+        n.to_string()
+    }
 }
 
 fn human_bytes(n: u128) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    const UNITS: [&str; 9] = ["B", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
     let mut v = n as f64;
     let mut u = 0;
     while v >= 1024.0 && u < UNITS.len() - 1 {

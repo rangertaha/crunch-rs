@@ -95,3 +95,134 @@ fn split_by_lines() {
 fn split_requires_output() {
     bin().args(["1", "2", "ab", "-c", "2"]).assert().failure();
 }
+
+#[test]
+fn broken_pipe_exits_quietly() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command as StdCommand, Stdio};
+    let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .args(["1", "6", "abcdef"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
+        .unwrap();
+    assert_eq!(first, "a\n");
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "status: {:?}", out.status);
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn write_error_fails() {
+    bin()
+        .args(["1", "1", "ab", "-o", "/dev/full"])
+        .assert()
+        .failure();
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let status = std::process::Command::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .args(["1", "1", "ab"])
+        .stdout(full)
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(!status.success());
+}
+
+#[test]
+fn duplicate_charset_chars() {
+    let out = bin().args(["2", "2", "aba"]).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "aa\nab\nba\nbb\n");
+    let out = bin().args(["2", "2", "aba", "--count"]).output().unwrap();
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .starts_with("lines: 4\n")
+    );
+}
+
+#[test]
+fn permute_single_word_chars() {
+    let out = bin().args(["-p", "abc"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort();
+    assert_eq!(lines, ["abc", "acb", "bac", "bca", "cab", "cba"]);
+    let out = bin().args(["-p", "abc", "--count"]).output().unwrap();
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .starts_with("lines: 6\n")
+    );
+}
+
+#[test]
+fn pattern_start_string() {
+    let out = bin().args(["-t", "x%", "-s", "x7"]).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "x7\nx8\nx9\n");
+    bin().args(["-t", "x%", "-s", "y7"]).assert().failure();
+    bin().args(["-t", "x%", "-s", "x"]).assert().failure();
+}
+
+#[test]
+fn permute_rejects_start_string() {
+    bin().args(["-p", "a", "b", "-s", "ba"]).assert().failure();
+}
+
+#[test]
+fn count_overflow_is_marked() {
+    let out = bin()
+        .args(["1", "40", "abcdefghijklmnopqrstuvwxyz0123456789", "--count"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.starts_with("lines: more than "), "{text}");
+    assert!(text.contains("bytes: more than "), "{text}");
+}
+
+#[test]
+fn empty_pattern_rejected() {
+    bin().args(["-t", ""]).assert().failure();
+    bin().args(["-t", "", "--count"]).assert().failure();
+}
+
+#[test]
+fn empty_permute_rejected() {
+    bin().args(["-p", ""]).assert().failure();
+    bin().args(["-p", "", "--count"]).assert().failure();
+}
+
+#[test]
+fn zero_limits_rejected() {
+    let base = tmp("zero");
+    for flag in ["-c", "-b"] {
+        bin()
+            .args(["1", "1", "ab", flag, "0", "-o"])
+            .arg(&base)
+            .assert()
+            .failure();
+    }
+    assert!(!PathBuf::from(format!("{}.001", base.display())).exists());
+    bin().args(["2", "2", "ab", "-d", "0"]).assert().failure();
+}
+
+#[test]
+fn output_error_names_the_file() {
+    for extra in [&[][..], &["-c", "1"][..]] {
+        let out = bin()
+            .args(["1", "1", "ab", "-o", "/nonexistent-dir/out"])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("/nonexistent-dir/out"), "{err}");
+    }
+}

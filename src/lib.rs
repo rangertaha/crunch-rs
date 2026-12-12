@@ -11,6 +11,11 @@ pub const SYMBOLS: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 /// files once a line or byte budget is reached.
 pub trait LineSink {
     fn write_line(&mut self, line: &str) -> io::Result<()>;
+
+    /// Flush buffered output so write errors are reported, not lost on drop.
+    fn finish(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Single destination: stdout or one file.
@@ -28,6 +33,10 @@ impl<W: Write> LineSink for SingleSink<W> {
     fn write_line(&mut self, line: &str) -> io::Result<()> {
         self.w.write_all(line.as_bytes())?;
         self.w.write_all(b"\n")
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.w.flush()
     }
 }
 
@@ -75,9 +84,12 @@ impl SplitSink {
     }
 
     fn open_next(&mut self) -> io::Result<()> {
+        self.finish()?;
         self.index += 1;
         let path = format!("{}.{:03}", self.base, self.index);
-        self.current = Some(io::BufWriter::new(std::fs::File::create(path)?));
+        let file = std::fs::File::create(&path)
+            .map_err(|e| io::Error::new(e.kind(), format!("cannot create {path}: {e}")))?;
+        self.current = Some(io::BufWriter::new(file));
         self.lines = 0;
         self.bytes = 0;
         Ok(())
@@ -97,26 +109,49 @@ impl LineSink for SplitSink {
         self.bytes += len;
         Ok(())
     }
+
+    fn finish(&mut self) -> io::Result<()> {
+        match self.current.as_mut() {
+            Some(w) => w.flush(),
+            None => Ok(()),
+        }
+    }
 }
 
-/// Parse a size like `5mb`, `100kb`, `2gb` or a plain byte count into bytes.
+/// Parse a size like `5mb`, `100kib`, `2gb` or a plain byte count into bytes.
+/// kb, mb and gb are powers of 1000; kib, mib and gib are powers of 1024.
 pub fn parse_size(s: &str) -> Result<u64, String> {
+    const UNITS: [(&str, u64); 7] = [
+        ("kib", 1 << 10),
+        ("mib", 1 << 20),
+        ("gib", 1 << 30),
+        ("kb", 1_000),
+        ("mb", 1_000_000),
+        ("gb", 1_000_000_000),
+        ("b", 1),
+    ];
     let s = s.trim().to_lowercase();
-    let (num, mult) = if let Some(n) = s.strip_suffix("kb") {
-        (n, 1024)
-    } else if let Some(n) = s.strip_suffix("mb") {
-        (n, 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix("gb") {
-        (n, 1024 * 1024 * 1024)
-    } else if let Some(n) = s.strip_suffix("b") {
-        (n, 1)
-    } else {
-        (s.as_str(), 1)
-    };
+    let (num, mult) = UNITS
+        .iter()
+        .find_map(|&(suffix, mult)| s.strip_suffix(suffix).map(|n| (n, mult)))
+        .unwrap_or((s.as_str(), 1));
     num.trim()
         .parse::<u64>()
-        .map(|n| n * mult)
-        .map_err(|_| format!("invalid size: {s}"))
+        .ok()
+        .and_then(|n| n.checked_mul(mult))
+        .ok_or_else(|| format!("invalid size: {s}"))
+}
+
+/// The distinct characters of a charset, in first-seen order. A repeated
+/// character would otherwise produce repeated lines.
+pub fn unique_chars(s: &str) -> Vec<char> {
+    let mut out: Vec<char> = Vec::new();
+    for c in s.chars() {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Build the set of characters for one pattern placeholder.
@@ -173,13 +208,17 @@ fn increment(idx: &mut [usize], base: usize) -> bool {
     false
 }
 
-fn start_indices(start: &str, set: &[char]) -> Result<Vec<usize>, String> {
+fn invalid(msg: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg)
+}
+
+fn start_indices(start: &str, set: &[char]) -> io::Result<Vec<usize>> {
     start
         .chars()
         .map(|c| {
             set.iter()
                 .position(|&x| x == c)
-                .ok_or_else(|| format!("start character {c:?} is not in the charset"))
+                .ok_or_else(|| invalid(format!("start character {c:?} is not in the charset")))
         })
         .collect()
 }
@@ -192,31 +231,41 @@ pub fn generate_brute(
     start: Option<&str>,
     max_dupes: Option<usize>,
     sink: &mut dyn LineSink,
-) -> Result<(), String> {
+) -> io::Result<()> {
     if set.is_empty() {
-        return Err("charset is empty".into());
+        return Err(invalid("charset is empty".into()));
     }
-    let start_len = start.map(str::chars).map(Iterator::count);
+    let start_idx = match start {
+        Some(s) => {
+            let idx = start_indices(s, set)?;
+            if idx.len() < min.max(1) || idx.len() > max {
+                return Err(invalid(format!(
+                    "start string length {} is outside the length range {min}..={max}",
+                    idx.len()
+                )));
+            }
+            Some(idx)
+        }
+        None => None,
+    };
     for len in min..=max {
         if len == 0 {
             continue;
         }
         // Skip lengths shorter than the start string.
-        if let Some(sl) = start_len
-            && len < sl
-        {
-            continue;
-        }
         let mut idx = vec![0usize; len];
-        if let (Some(s), Some(sl)) = (start, start_len)
-            && len == sl
-        {
-            idx = start_indices(s, set)?;
+        if let Some(si) = &start_idx {
+            if len < si.len() {
+                continue;
+            }
+            if len == si.len() {
+                idx.clone_from(si);
+            }
         }
         loop {
             let s: String = idx.iter().map(|&i| set[i]).collect();
             if dupes_ok(&s, max_dupes) {
-                sink.write_line(&s).map_err(|e| e.to_string())?;
+                sink.write_line(&s)?;
             }
             if !increment(&mut idx, set.len()) {
                 break;
@@ -226,16 +275,36 @@ pub fn generate_brute(
     Ok(())
 }
 
-/// Generate every string matching a `-t` pattern.
+/// Generate every string matching a `-t` pattern, optionally beginning at
+/// `start`, which must itself match the pattern.
 pub fn generate_pattern(
     positions: &[Vec<char>],
+    start: Option<&str>,
     max_dupes: Option<usize>,
     sink: &mut dyn LineSink,
-) -> Result<(), String> {
+) -> io::Result<()> {
     if positions.is_empty() {
         return Ok(());
     }
     let mut idx = vec![0usize; positions.len()];
+    if let Some(s) = start {
+        let chars: Vec<char> = s.chars().collect();
+        if chars.len() != positions.len() {
+            return Err(invalid(format!(
+                "start string length {} does not match the pattern length {}",
+                chars.len(),
+                positions.len()
+            )));
+        }
+        for (p, c) in chars.iter().enumerate() {
+            idx[p] = positions[p].iter().position(|x| x == c).ok_or_else(|| {
+                invalid(format!(
+                    "start character {c:?} does not match the pattern at position {}",
+                    p + 1
+                ))
+            })?;
+        }
+    }
     loop {
         let s: String = idx
             .iter()
@@ -243,7 +312,7 @@ pub fn generate_pattern(
             .map(|(p, &i)| positions[p][i])
             .collect();
         if dupes_ok(&s, max_dupes) {
-            sink.write_line(&s).map_err(|e| e.to_string())?;
+            sink.write_line(&s)?;
         }
         let mut carry = true;
         for p in (0..positions.len()).rev() {
@@ -262,7 +331,7 @@ pub fn generate_pattern(
 }
 
 /// Generate all permutations of the given words, concatenated.
-pub fn generate_permute(words: &[String], sink: &mut dyn LineSink) -> Result<(), String> {
+pub fn generate_permute(words: &[String], sink: &mut dyn LineSink) -> io::Result<()> {
     let n = words.len();
     if n == 0 {
         return Ok(());
@@ -290,9 +359,9 @@ pub fn generate_permute(words: &[String], sink: &mut dyn LineSink) -> Result<(),
     Ok(())
 }
 
-fn emit_perm(a: &[usize], words: &[String], sink: &mut dyn LineSink) -> Result<(), String> {
+fn emit_perm(a: &[usize], words: &[String], sink: &mut dyn LineSink) -> io::Result<()> {
     let s: String = a.iter().map(|&i| words[i].as_str()).collect();
-    sink.write_line(&s).map_err(|e| e.to_string())
+    sink.write_line(&s)
 }
 
 /// Number of lines and total bytes a job would produce. Values saturate for
@@ -303,20 +372,31 @@ pub struct Estimate {
     pub bytes: u128,
 }
 
-pub fn estimate_brute(set_size: usize, min: usize, max: usize) -> Estimate {
-    let b = set_size as u128;
+/// UTF-8 bytes taken by all characters of a set together.
+fn set_bytes(set: &[char]) -> u128 {
+    set.iter().map(|c| c.len_utf8() as u128).sum()
+}
+
+pub fn estimate_brute(set: &[char], min: usize, max: usize) -> Estimate {
+    let b = set.len() as u128;
+    let set_bytes = set_bytes(set);
     let mut lines: u128 = 0;
     let mut bytes: u128 = 0;
     for len in min..=max {
         if len == 0 {
             continue;
         }
-        let mut count: u128 = 1;
-        for _ in 0..len {
-            count = count.saturating_mul(b);
+        // Each position holds every character b^(len-1) times.
+        let mut per_char: u128 = 1;
+        for _ in 1..len {
+            per_char = per_char.saturating_mul(b);
         }
+        let count = per_char.saturating_mul(b);
+        let text = per_char
+            .saturating_mul(set_bytes)
+            .saturating_mul(len as u128);
         lines = lines.saturating_add(count);
-        bytes = bytes.saturating_add(count.saturating_mul(len as u128 + 1));
+        bytes = bytes.saturating_add(count).saturating_add(text);
     }
     Estimate { lines, bytes }
 }
@@ -326,9 +406,21 @@ pub fn estimate_pattern(positions: &[Vec<char>]) -> Estimate {
     for p in positions {
         count = count.saturating_mul(p.len() as u128);
     }
+    let mut bytes = count;
+    for (i, p) in positions.iter().enumerate() {
+        // Every character of position i appears once per combination of the
+        // other positions.
+        let mut others: u128 = 1;
+        for (j, q) in positions.iter().enumerate() {
+            if i != j {
+                others = others.saturating_mul(q.len() as u128);
+            }
+        }
+        bytes = bytes.saturating_add(others.saturating_mul(set_bytes(p)));
+    }
     Estimate {
         lines: count,
-        bytes: count.saturating_mul(positions.len() as u128 + 1),
+        bytes,
     }
 }
 
@@ -384,6 +476,25 @@ mod tests {
     }
 
     #[test]
+    fn unique_chars_keeps_order() {
+        assert_eq!(unique_chars("abcab"), vec!['a', 'b', 'c']);
+        assert_eq!(unique_chars("ééa"), vec!['é', 'a']);
+    }
+
+    #[test]
+    fn brute_start_must_be_reachable() {
+        let chars: Vec<char> = "ab".chars().collect();
+        let mut c = Collect(Vec::new());
+        // Longer than max: nothing would ever be generated.
+        assert!(generate_brute(&chars, 2, 2, Some("abc"), None, &mut c).is_err());
+        // Shorter than min: the start would be silently ignored.
+        assert!(generate_brute(&chars, 3, 3, Some("ab"), None, &mut c).is_err());
+        // Characters outside the charset, at a length that is never reached.
+        assert!(generate_brute(&chars, 3, 3, Some("zz"), None, &mut c).is_err());
+        assert!(c.0.is_empty());
+    }
+
+    #[test]
     fn dupes_limit() {
         let chars: Vec<char> = "ab".chars().collect();
         let mut c = Collect(Vec::new());
@@ -395,7 +506,7 @@ mod tests {
     fn pattern_mixed() {
         let pos = pattern_positions("%@");
         let mut c = Collect(Vec::new());
-        generate_pattern(&pos, None, &mut c).unwrap();
+        generate_pattern(&pos, None, None, &mut c).unwrap();
         assert_eq!(c.0.len(), 10 * 26);
         assert_eq!(c.0[0], "0a");
         assert_eq!(c.0.last().unwrap(), "9z");
@@ -405,7 +516,7 @@ mod tests {
     fn pattern_literals() {
         let pos = pattern_positions("pass%");
         let mut c = Collect(Vec::new());
-        generate_pattern(&pos, None, &mut c).unwrap();
+        generate_pattern(&pos, None, None, &mut c).unwrap();
         assert_eq!(c.0.len(), 10);
         assert_eq!(c.0[0], "pass0");
         assert_eq!(c.0[9], "pass9");
@@ -425,17 +536,42 @@ mod tests {
     #[test]
     fn size_parsing() {
         assert_eq!(parse_size("500").unwrap(), 500);
-        assert_eq!(parse_size("1kb").unwrap(), 1024);
-        assert_eq!(parse_size("2mb").unwrap(), 2 * 1024 * 1024);
-        assert_eq!(parse_size("3GB").unwrap(), 3 * 1024 * 1024 * 1024);
+        assert_eq!(parse_size("1kb").unwrap(), 1000);
+        assert_eq!(parse_size("2mb").unwrap(), 2_000_000);
+        assert_eq!(parse_size("3GB").unwrap(), 3_000_000_000);
+        assert_eq!(parse_size("1kib").unwrap(), 1024);
+        assert_eq!(parse_size("2MiB").unwrap(), 2 * 1024 * 1024);
+        assert_eq!(parse_size("3gib").unwrap(), 3 * 1024 * 1024 * 1024);
         assert!(parse_size("huge").is_err());
     }
 
     #[test]
+    fn size_overflow_is_an_error() {
+        assert!(parse_size("99999999999999gb").is_err());
+    }
+
+    #[test]
     fn estimate_brute_counts() {
-        let e = estimate_brute(2, 1, 2);
+        let e = estimate_brute(&['a', 'b'], 1, 2);
         assert_eq!(e.lines, 2 + 4);
         assert_eq!(e.bytes, 2 * 2 + 4 * 3);
+    }
+
+    #[test]
+    fn estimate_multibyte_bytes() {
+        let set: Vec<char> = "aé".chars().collect();
+        let mut c = Collect(Vec::new());
+        generate_brute(&set, 1, 3, None, None, &mut c).unwrap();
+        let real: usize = c.0.iter().map(|l| l.len() + 1).sum();
+        let e = estimate_brute(&set, 1, 3);
+        assert_eq!(e.lines, c.0.len() as u128);
+        assert_eq!(e.bytes, real as u128);
+
+        let pos = pattern_positions("é%ü");
+        let mut c = Collect(Vec::new());
+        generate_pattern(&pos, None, None, &mut c).unwrap();
+        let real: usize = c.0.iter().map(|l| l.len() + 1).sum();
+        assert_eq!(estimate_pattern(&pos).bytes, real as u128);
     }
 
     #[test]
