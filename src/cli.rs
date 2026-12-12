@@ -20,7 +20,7 @@ pub struct Cli {
 
     /// Write to a file instead of stdout.
     #[arg(short = 'o', long)]
-    pub output: Option<String>,
+    pub output: Option<std::path::PathBuf>,
 
     /// Start generating from this string.
     #[arg(short = 's', long)]

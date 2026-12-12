@@ -612,3 +612,184 @@ fn impossible_line_length_is_an_error_not_a_panic() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "keep\n");
     fs::remove_file(&path).ok();
 }
+
+/// Start a run, let it get going, then send `signal`. With `ab -d 1` it
+/// writes a few lines quickly and then spends a long time on lines it skips.
+#[cfg(unix)]
+fn interrupt(args: &[&str], signal: &str) -> std::process::ExitStatus {
+    use std::process::{Command as StdCommand, Stdio};
+    let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .args(args)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let killed = StdCommand::new("kill")
+        .args([signal, &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    child.wait().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn signals_flush_whole_lines_and_exit_by_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    let out = tmp("sig.txt");
+    let path = out.to_str().unwrap();
+    for (signal, number) in [("-INT", 2), ("-TERM", 15)] {
+        let status = interrupt(&["1", "60", "ab", "-d", "1", "-o", path], signal);
+        assert_eq!(status.signal(), Some(number), "{signal}");
+        let text = fs::read_to_string(&out).unwrap();
+        assert!(
+            text.starts_with("a\nb\nab\nba\naba\nbab\n"),
+            "{signal}: {text:?}"
+        );
+        assert!(text.ends_with('\n'), "{signal}");
+    }
+    fs::remove_file(&out).unwrap();
+
+    // Split files: every file written so far is complete.
+    let base = tmp("sigsplit");
+    let base_s = base.to_str().unwrap();
+    let status = interrupt(
+        &["1", "60", "ab", "-d", "1", "-c", "4", "-o", base_s],
+        "-TERM",
+    );
+    assert_eq!(status.signal(), Some(15));
+    let mut joined = String::new();
+    for n in 1.. {
+        let Ok(part) = fs::read_to_string(format!("{base_s}.{n:03}")) else {
+            break;
+        };
+        assert!(part.ends_with('\n') && part.lines().count() <= 4);
+        joined.push_str(&part);
+        fs::remove_file(format!("{base_s}.{n:03}")).unwrap();
+    }
+    assert!(joined.starts_with("a\nb\nab\nba\naba\nbab\n"), "{joined:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn output_paths_need_not_be_utf8() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let mut name = tmp("raw-").into_os_string().into_vec();
+    name.extend_from_slice(b"\xff");
+    let path = PathBuf::from(OsString::from_vec(name));
+    bin()
+        .args(["1", "1", "ab", "-o"])
+        .arg(&path)
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a\nb\n");
+    fs::remove_file(&path).unwrap();
+
+    bin()
+        .args(["1", "1", "ab", "-c", "1", "-o"])
+        .arg(&path)
+        .assert()
+        .success();
+    for (n, want) in [("001", "a\n"), ("002", "b\n")] {
+        let mut part = path.clone().into_os_string();
+        part.push(format!(".{n}"));
+        assert_eq!(fs::read_to_string(&part).unwrap(), want);
+        fs::remove_file(&part).unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn disk_full_errors_name_the_file() {
+    let raw = || std::process::Command::new(assert_cmd::cargo::cargo_bin("crunch-rs"));
+    let err_of = |cmd: &mut std::process::Command| {
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let err = err_of(raw().args(["1", "1", "ab", "-o", "/dev/full"]));
+    assert!(err.contains("cannot write to /dev/full"), "{err}");
+
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let err = err_of(raw().args(["1", "1", "ab"]).stdout(full));
+    assert!(err.contains("cannot write to stdout"), "{err}");
+
+    // The disk fills up while the second split file is being written.
+    let base = tmp("full-split");
+    let second = format!("{}.002", base.display());
+    std::os::unix::fs::symlink("/dev/full", &second).unwrap();
+    let err = err_of(raw().args(["1", "3", "ab", "-c", "4", "-o"]).arg(&base));
+    fs::remove_file(&second).unwrap();
+    let first = format!("{}.001", base.display());
+    assert_eq!(fs::read_to_string(&first).unwrap(), "a\nb\naa\nab\n");
+    fs::remove_file(&first).unwrap();
+    assert!(err.contains(&format!("cannot write to {second}")), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn signal_ends_a_run_blocked_on_a_stalled_reader() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command as StdCommand, Stdio};
+    use std::time::{Duration, Instant};
+    // Nobody reads the pipe: once it is full, every write blocks.
+    let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .args(["1", "8", "abcdefgh"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = child.id().to_string();
+    assert!(
+        StdCommand::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            panic!("still running 10 s after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.signal(), Some(15));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_ignored_on_entry_stays_ignored() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command as StdCommand, Stdio};
+    use std::time::Duration;
+    let out = tmp("ignored-int.txt");
+    // As for `cmd &` in a script: SIGINT is ignored before the program starts.
+    let mut child = StdCommand::new("sh")
+        .arg("-c")
+        .arg("trap '' INT; exec \"$0\" 1 60 ab -d 1 -o \"$1\"")
+        .arg(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .arg(&out)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = child.id().to_string();
+    let send = |sig: &str| StdCommand::new("kill").args([sig, &pid]).status().unwrap();
+    assert!(send("-INT").success());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "SIGINT ended the run");
+    assert!(send("-TERM").success());
+    assert_eq!(child.wait().unwrap().signal(), Some(15));
+    let text = fs::read_to_string(&out).unwrap();
+    assert!(text.starts_with("a\nb\nab\nba\n") && text.ends_with('\n'));
+    fs::remove_file(&out).unwrap();
+}
