@@ -145,7 +145,9 @@ jobs:
             f {print}
           ' CHANGELOG.md > NOTES.md
           echo "--- notes ---"; cat NOTES.md
-      - uses: actions/attest-build-provenance@7668571508540a607bdfd90a87a560489fe372eb # v2.1.0
+      # Attestations are not available for private user repositories.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
         with:
           subject-path: 'dist/*'
       - uses: softprops/action-gh-release@c95fe1489396fe8a9eb87c0abf8aa5b2ef267fda # v2.2.1
@@ -155,12 +157,18 @@ jobs:
 
   publish:
     needs: release
-    # Does not publish while the repository is private.
+    # Skipped while the repository is private or has no CARGO_REGISTRY_TOKEN secret.
     if: ${{ github.ref_type == 'tag' && !github.event.repository.private }}
     runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
+      - name: No token
+        if: env.CARGO_REGISTRY_TOKEN == ''
+        run: echo "::notice::CARGO_REGISTRY_TOKEN is not set, not publishing to crates.io"
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: env.CARGO_REGISTRY_TOKEN != ''
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        if: env.CARGO_REGISTRY_TOKEN != ''
       - run: cargo publish --locked
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        if: env.CARGO_REGISTRY_TOKEN != ''
