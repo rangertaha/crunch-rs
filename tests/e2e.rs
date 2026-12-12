@@ -135,3 +135,15 @@ fn write_error_fails() {
         .unwrap();
     assert!(!status.success());
 }
+
+#[test]
+fn duplicate_charset_chars() {
+    let out = bin().args(["2", "2", "aba"]).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "aa\nab\nba\nbb\n");
+    let out = bin().args(["2", "2", "aba", "--count"]).output().unwrap();
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .starts_with("lines: 4\n")
+    );
+}

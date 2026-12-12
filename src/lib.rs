@@ -136,6 +136,18 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
         .map_err(|_| format!("invalid size: {s}"))
 }
 
+/// The distinct characters of a charset, in first-seen order. A repeated
+/// character would otherwise produce repeated lines.
+pub fn unique_chars(s: &str) -> Vec<char> {
+    let mut out: Vec<char> = Vec::new();
+    for c in s.chars() {
+        if !out.contains(&c) {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// Build the set of characters for one pattern placeholder.
 fn class_for(c: char) -> Option<Vec<char>> {
     match c {
@@ -402,6 +414,12 @@ mod tests {
         let mut c = Collect(Vec::new());
         generate_brute(&chars, 2, 2, Some("ba"), None, &mut c).unwrap();
         assert_eq!(c.0, vec!["ba", "bb"]);
+    }
+
+    #[test]
+    fn unique_chars_keeps_order() {
+        assert_eq!(unique_chars("abcab"), vec!['a', 'b', 'c']);
+        assert_eq!(unique_chars("ééa"), vec!['é', 'a']);
     }
 
     #[test]

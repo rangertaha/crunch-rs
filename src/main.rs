@@ -9,6 +9,7 @@ use cli::Cli;
 use crunch_rs::{
     Estimate, LineSink, SingleSink, SplitSink, estimate_brute, estimate_pattern, estimate_permute,
     generate_brute, generate_pattern, generate_permute, parse_size, pattern_positions,
+    unique_chars,
 };
 
 fn main() -> Result<()> {
@@ -30,7 +31,7 @@ fn main() -> Result<()> {
         estimate_pattern(&pattern_positions(p))
     } else {
         let (min, max) = require_range(&cli)?;
-        let set_size = charset(&cli).chars().count();
+        let set_size = charset(&cli).len();
         estimate_brute(set_size, min, max)
     };
 
@@ -52,10 +53,8 @@ fn main() -> Result<()> {
     }
 }
 
-fn charset(cli: &Cli) -> String {
-    cli.charset
-        .clone()
-        .unwrap_or_else(|| crunch_rs::LOWER.to_string())
+fn charset(cli: &Cli) -> Vec<char> {
+    unique_chars(cli.charset.as_deref().unwrap_or(crunch_rs::LOWER))
 }
 
 fn require_range(cli: &Cli) -> Result<(usize, usize)> {
@@ -87,7 +86,7 @@ fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result
         let positions = pattern_positions(p);
         generate_pattern(&positions, cli.dupes, sink)
     } else {
-        let set: Vec<char> = charset(cli).chars().collect();
+        let set = charset(cli);
         generate_brute(&set, min, max, cli.start.as_deref(), cli.dupes, sink)
     }
 }
