@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to this project are kept here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-12
+
+### Added
+
+- Generate a wordlist from a character set and a min/max length range.
+- Pattern mode with -t: @ lowercase, , uppercase, % digits, ^ symbols, other characters literal.
+- Permutations of given words with -p.
+- Start string with -s, duplicate-character limit with -d.
+- Output to a file with -o, split by lines with -c or by size with -b.
+- Line count and size estimate with --count.
+- Streaming output, so the whole list is never held in memory.
+- Man page and shell completions generated at build time.
+
+[Unreleased]: https://github.com/rangertaha/crunch-rs/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/rangertaha/crunch-rs/releases/tag/v0.1.0
