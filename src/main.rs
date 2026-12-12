@@ -7,9 +7,9 @@ use clap::{CommandFactory, Parser};
 
 use cli::{Args, Cli};
 use crunch_rs::{
-    Estimate, LineSink, SingleSink, SplitSink, estimate_brute, estimate_pattern, estimate_permute,
-    generate_brute, generate_pattern, generate_permute, parse_size, pattern_positions,
-    unique_chars,
+    Estimate, LineSink, SingleSink, SplitSink, brute_start, estimate_brute, estimate_pattern,
+    estimate_permute, generate_brute, generate_pattern, generate_permute, parse_size,
+    pattern_positions, pattern_start, unique_chars,
 };
 
 const BIN: &str = "crunch-rs";
@@ -50,14 +50,19 @@ fn main() -> Result<()> {
         bail!("-s does not apply to -p");
     }
 
-    // Decide the mode and its estimate.
+    // Decide the mode and check its input before anything is printed or a
+    // file is created.
     let estimate = if !cli.permute.is_empty() {
         estimate_permute(&permute_items(&cli))
     } else if let Some(p) = &cli.pattern {
-        estimate_pattern(&pattern_positions(p))
+        let positions = pattern_positions(p);
+        pattern_start(&positions, cli.start.as_deref())?;
+        estimate_pattern(&positions)
     } else {
         let (min, max) = require_range(&cli)?;
-        estimate_brute(&charset(&cli), min, max)
+        let set = charset(&cli);
+        brute_start(&set, min, max, cli.start.as_deref())?;
+        estimate_brute(&set, min, max)
     };
 
     if cli.count {

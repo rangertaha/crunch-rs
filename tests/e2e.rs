@@ -268,3 +268,31 @@ fn packaging_flags_are_exclusive() {
         .assert()
         .failure();
 }
+
+#[test]
+fn invalid_input_keeps_existing_output() {
+    let path = tmp("keep.txt");
+    for args in [
+        &["1", "1", "ab", "-s", "zz"][..],
+        &["1", "1", ""][..],
+        &["-t", "x%", "-s", "y1"][..],
+    ] {
+        fs::write(&path, "keep\n").unwrap();
+        bin().args(args).arg("-o").arg(&path).assert().failure();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "keep\n", "{args:?}");
+    }
+    fs::remove_file(&path).ok();
+}
+
+#[test]
+fn count_rejects_invalid_input() {
+    bin().args(["1", "2", "", "--count"]).assert().failure();
+    bin()
+        .args(["1", "1", "ab", "-s", "zz", "--count"])
+        .assert()
+        .failure();
+    bin()
+        .args(["-t", "x%", "-s", "y1", "--count"])
+        .assert()
+        .failure();
+}

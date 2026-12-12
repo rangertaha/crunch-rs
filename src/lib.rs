@@ -223,6 +223,31 @@ fn start_indices(start: &str, set: &[char]) -> io::Result<Vec<usize>> {
         .collect()
 }
 
+/// Check a brute-force job before anything is written: the charset must not
+/// be empty and the start string must be reachable. Returns the start string
+/// as charset indices.
+pub fn brute_start(
+    set: &[char],
+    min: usize,
+    max: usize,
+    start: Option<&str>,
+) -> io::Result<Option<Vec<usize>>> {
+    if set.is_empty() {
+        return Err(invalid("charset is empty".into()));
+    }
+    let Some(s) = start else {
+        return Ok(None);
+    };
+    let idx = start_indices(s, set)?;
+    if idx.len() < min.max(1) || idx.len() > max {
+        return Err(invalid(format!(
+            "start string length {} is outside the length range {min}..={max}",
+            idx.len()
+        )));
+    }
+    Ok(Some(idx))
+}
+
 /// Brute-force generation of every string of length `min..=max` over `set`.
 pub fn generate_brute(
     set: &[char],
@@ -232,22 +257,7 @@ pub fn generate_brute(
     max_dupes: Option<usize>,
     sink: &mut dyn LineSink,
 ) -> io::Result<()> {
-    if set.is_empty() {
-        return Err(invalid("charset is empty".into()));
-    }
-    let start_idx = match start {
-        Some(s) => {
-            let idx = start_indices(s, set)?;
-            if idx.len() < min.max(1) || idx.len() > max {
-                return Err(invalid(format!(
-                    "start string length {} is outside the length range {min}..={max}",
-                    idx.len()
-                )));
-            }
-            Some(idx)
-        }
-        None => None,
-    };
+    let start_idx = brute_start(set, min, max, start)?;
     for len in min..=max {
         if len == 0 {
             continue;
@@ -275,6 +285,38 @@ pub fn generate_brute(
     Ok(())
 }
 
+/// Check that `start` matches a `-t` pattern and return it as indices into
+/// each position's character set.
+pub fn pattern_start(
+    positions: &[Vec<char>],
+    start: Option<&str>,
+) -> io::Result<Option<Vec<usize>>> {
+    let Some(s) = start else {
+        return Ok(None);
+    };
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() != positions.len() {
+        return Err(invalid(format!(
+            "start string length {} does not match the pattern length {}",
+            chars.len(),
+            positions.len()
+        )));
+    }
+    chars
+        .iter()
+        .enumerate()
+        .map(|(p, c)| {
+            positions[p].iter().position(|x| x == c).ok_or_else(|| {
+                invalid(format!(
+                    "start character {c:?} does not match the pattern at position {}",
+                    p + 1
+                ))
+            })
+        })
+        .collect::<io::Result<Vec<usize>>>()
+        .map(Some)
+}
+
 /// Generate every string matching a `-t` pattern, optionally beginning at
 /// `start`, which must itself match the pattern.
 pub fn generate_pattern(
@@ -286,25 +328,7 @@ pub fn generate_pattern(
     if positions.is_empty() {
         return Ok(());
     }
-    let mut idx = vec![0usize; positions.len()];
-    if let Some(s) = start {
-        let chars: Vec<char> = s.chars().collect();
-        if chars.len() != positions.len() {
-            return Err(invalid(format!(
-                "start string length {} does not match the pattern length {}",
-                chars.len(),
-                positions.len()
-            )));
-        }
-        for (p, c) in chars.iter().enumerate() {
-            idx[p] = positions[p].iter().position(|x| x == c).ok_or_else(|| {
-                invalid(format!(
-                    "start character {c:?} does not match the pattern at position {}",
-                    p + 1
-                ))
-            })?;
-        }
-    }
+    let mut idx = pattern_start(positions, start)?.unwrap_or_else(|| vec![0usize; positions.len()]);
     loop {
         let s: String = idx
             .iter()
