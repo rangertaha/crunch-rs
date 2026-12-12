@@ -19,6 +19,12 @@ fn main() -> Result<()> {
         Some(s) => Some(parse_size(s).map_err(anyhow::Error::msg)?),
         None => None,
     };
+    if cli.lines == Some(0) || max_bytes == Some(0) {
+        bail!("-c and -b need a value above 0");
+    }
+    if cli.dupes == Some(0) {
+        bail!("-d needs a value above 0");
+    }
     let splitting = cli.lines.is_some() || max_bytes.is_some();
     if splitting && cli.output.is_none() {
         bail!("splitting with -c/-b requires -o");

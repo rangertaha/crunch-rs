@@ -198,3 +198,17 @@ fn empty_permute_rejected() {
     bin().args(["-p", ""]).assert().failure();
     bin().args(["-p", "", "--count"]).assert().failure();
 }
+
+#[test]
+fn zero_limits_rejected() {
+    let base = tmp("zero");
+    for flag in ["-c", "-b"] {
+        bin()
+            .args(["1", "1", "ab", flag, "0", "-o"])
+            .arg(&base)
+            .assert()
+            .failure();
+    }
+    assert!(!PathBuf::from(format!("{}.001", base.display())).exists());
+    bin().args(["2", "2", "ab", "-d", "0"]).assert().failure();
+}
