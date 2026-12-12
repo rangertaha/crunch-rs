@@ -1,0 +1,97 @@
+// End-to-end tests: run the built binary on real inputs and check exact output.
+
+use assert_cmd::Command;
+use std::fs;
+use std::path::PathBuf;
+
+fn bin() -> Command {
+    Command::cargo_bin("crunch-rs").unwrap()
+}
+
+fn tmp(name: &str) -> PathBuf {
+    let mut p = std::env::temp_dir();
+    p.push(format!("crunch-rs-e2e-{}-{}", std::process::id(), name));
+    p
+}
+
+#[test]
+fn brute_range_stdout() {
+    let out = bin().args(["1", "2", "ab"]).output().unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "a\nb\naa\nab\nba\nbb\n"
+    );
+}
+
+#[test]
+fn pattern_stdout() {
+    let out = bin().args(["0", "0", "-t", "pw%"]).output().unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "pw0\npw1\npw2\npw3\npw4\npw5\npw6\npw7\npw8\npw9\n"
+    );
+}
+
+#[test]
+fn permute_stdout() {
+    let out = bin().args(["-p", "cat", "dog"]).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "catdog\ndogcat\n");
+}
+
+#[test]
+fn start_string() {
+    let out = bin().args(["2", "2", "ab", "-s", "ba"]).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "ba\nbb\n");
+}
+
+#[test]
+fn dupes_limit() {
+    let out = bin().args(["2", "2", "ab", "-d", "1"]).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "ab\nba\n");
+}
+
+#[test]
+fn count_only() {
+    let out = bin().args(["1", "2", "ab", "--count"]).output().unwrap();
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "lines: 6\nbytes: 16 (16 B)\n"
+    );
+}
+
+#[test]
+fn output_file() {
+    let path = tmp("out.txt");
+    bin()
+        .args(["1", "1", "ab", "-o"])
+        .arg(&path)
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a\nb\n");
+    fs::remove_file(&path).ok();
+}
+
+#[test]
+fn split_by_lines() {
+    let base = tmp("split");
+    bin()
+        .args(["1", "2", "ab", "-c", "2", "-o"])
+        .arg(&base)
+        .assert()
+        .success();
+    // 6 lines, 2 per file -> 3 files
+    let f1 = format!("{}.001", base.display());
+    let f2 = format!("{}.002", base.display());
+    let f3 = format!("{}.003", base.display());
+    assert_eq!(fs::read_to_string(&f1).unwrap(), "a\nb\n");
+    assert_eq!(fs::read_to_string(&f2).unwrap(), "aa\nab\n");
+    assert_eq!(fs::read_to_string(&f3).unwrap(), "ba\nbb\n");
+    fs::remove_file(&f1).ok();
+    fs::remove_file(&f2).ok();
+    fs::remove_file(&f3).ok();
+}
+
+#[test]
+fn split_requires_output() {
+    bin().args(["1", "2", "ab", "-c", "2"]).assert().failure();
+}
