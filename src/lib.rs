@@ -366,20 +366,31 @@ pub struct Estimate {
     pub bytes: u128,
 }
 
-pub fn estimate_brute(set_size: usize, min: usize, max: usize) -> Estimate {
-    let b = set_size as u128;
+/// UTF-8 bytes taken by all characters of a set together.
+fn set_bytes(set: &[char]) -> u128 {
+    set.iter().map(|c| c.len_utf8() as u128).sum()
+}
+
+pub fn estimate_brute(set: &[char], min: usize, max: usize) -> Estimate {
+    let b = set.len() as u128;
+    let set_bytes = set_bytes(set);
     let mut lines: u128 = 0;
     let mut bytes: u128 = 0;
     for len in min..=max {
         if len == 0 {
             continue;
         }
-        let mut count: u128 = 1;
-        for _ in 0..len {
-            count = count.saturating_mul(b);
+        // Each position holds every character b^(len-1) times.
+        let mut per_char: u128 = 1;
+        for _ in 1..len {
+            per_char = per_char.saturating_mul(b);
         }
+        let count = per_char.saturating_mul(b);
+        let text = per_char
+            .saturating_mul(set_bytes)
+            .saturating_mul(len as u128);
         lines = lines.saturating_add(count);
-        bytes = bytes.saturating_add(count.saturating_mul(len as u128 + 1));
+        bytes = bytes.saturating_add(count).saturating_add(text);
     }
     Estimate { lines, bytes }
 }
@@ -389,9 +400,21 @@ pub fn estimate_pattern(positions: &[Vec<char>]) -> Estimate {
     for p in positions {
         count = count.saturating_mul(p.len() as u128);
     }
+    let mut bytes = count;
+    for (i, p) in positions.iter().enumerate() {
+        // Every character of position i appears once per combination of the
+        // other positions.
+        let mut others: u128 = 1;
+        for (j, q) in positions.iter().enumerate() {
+            if i != j {
+                others = others.saturating_mul(q.len() as u128);
+            }
+        }
+        bytes = bytes.saturating_add(others.saturating_mul(set_bytes(p)));
+    }
     Estimate {
         lines: count,
-        bytes: count.saturating_mul(positions.len() as u128 + 1),
+        bytes,
     }
 }
 
@@ -515,9 +538,26 @@ mod tests {
 
     #[test]
     fn estimate_brute_counts() {
-        let e = estimate_brute(2, 1, 2);
+        let e = estimate_brute(&['a', 'b'], 1, 2);
         assert_eq!(e.lines, 2 + 4);
         assert_eq!(e.bytes, 2 * 2 + 4 * 3);
+    }
+
+    #[test]
+    fn estimate_multibyte_bytes() {
+        let set: Vec<char> = "aé".chars().collect();
+        let mut c = Collect(Vec::new());
+        generate_brute(&set, 1, 3, None, None, &mut c).unwrap();
+        let real: usize = c.0.iter().map(|l| l.len() + 1).sum();
+        let e = estimate_brute(&set, 1, 3);
+        assert_eq!(e.lines, c.0.len() as u128);
+        assert_eq!(e.bytes, real as u128);
+
+        let pos = pattern_positions("é%ü");
+        let mut c = Collect(Vec::new());
+        generate_pattern(&pos, None, None, &mut c).unwrap();
+        let real: usize = c.0.iter().map(|l| l.len() + 1).sum();
+        assert_eq!(estimate_pattern(&pos).bytes, real as u128);
     }
 
     #[test]

@@ -34,8 +34,7 @@ fn main() -> Result<()> {
         estimate_pattern(&pattern_positions(p))
     } else {
         let (min, max) = require_range(&cli)?;
-        let set_size = charset(&cli).len();
-        estimate_brute(set_size, min, max)
+        estimate_brute(&charset(&cli), min, max)
     };
 
     if cli.count {
