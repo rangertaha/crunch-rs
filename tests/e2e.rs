@@ -521,3 +521,21 @@ fn split_by_size_keeps_lines_whole() {
         fs::remove_file(format!("{}.{n}", base.display())).ok();
     }
 }
+
+#[test]
+fn closed_stdout_is_not_an_error_for_count_and_man() {
+    use std::process::{Command as StdCommand, Stdio};
+    for args in [&["--man"][..], &["1", "2", "ab", "--count"][..]] {
+        let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Close the reading end before (or while) the program writes.
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?}: {:?}", out.status);
+        assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{args:?}");
+    }
+}
