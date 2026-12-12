@@ -147,3 +147,18 @@ fn duplicate_charset_chars() {
             .starts_with("lines: 4\n")
     );
 }
+
+#[test]
+fn permute_single_word_chars() {
+    let out = bin().args(["-p", "abc"]).output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort();
+    assert_eq!(lines, ["abc", "acb", "bac", "bca", "cab", "cba"]);
+    let out = bin().args(["-p", "abc", "--count"]).output().unwrap();
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .starts_with("lines: 6\n")
+    );
+}

@@ -19,5 +19,9 @@ All notable changes to this project are kept here. The format follows
 - Streaming output, so the whole list is never held in memory.
 - Man page and shell completions generated at build time.
 
+### Fixed
+
+- A single -p argument now permutes its characters, as the help text says.
+
 [Unreleased]: https://github.com/rangertaha/crunch-rs/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/rangertaha/crunch-rs/releases/tag/v0.1.0

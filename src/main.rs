@@ -26,7 +26,7 @@ fn main() -> Result<()> {
 
     // Decide the mode and its estimate.
     let estimate = if !cli.permute.is_empty() {
-        estimate_permute(&cli.permute)
+        estimate_permute(&permute_items(&cli))
     } else if let Some(p) = &cli.pattern {
         estimate_pattern(&pattern_positions(p))
     } else {
@@ -57,6 +57,14 @@ fn charset(cli: &Cli) -> Vec<char> {
     unique_chars(cli.charset.as_deref().unwrap_or(crunch_rs::LOWER))
 }
 
+/// A single `-p` argument permutes its characters; several permute the words.
+fn permute_items(cli: &Cli) -> Vec<String> {
+    match cli.permute.as_slice() {
+        [one] => one.chars().map(String::from).collect(),
+        many => many.to_vec(),
+    }
+}
+
 fn require_range(cli: &Cli) -> Result<(usize, usize)> {
     match (cli.min, cli.max) {
         (Some(min), Some(max)) if min <= max && max >= 1 => Ok((min, max)),
@@ -81,7 +89,7 @@ fn build_sink(cli: &Cli, max_bytes: Option<u64>) -> Result<Box<dyn LineSink>> {
 
 fn run(cli: &Cli, min: usize, max: usize, sink: &mut dyn LineSink) -> io::Result<()> {
     if !cli.permute.is_empty() {
-        generate_permute(&cli.permute, sink)
+        generate_permute(&permute_items(cli), sink)
     } else if let Some(p) = &cli.pattern {
         let positions = pattern_positions(p);
         generate_pattern(&positions, cli.dupes, sink)
