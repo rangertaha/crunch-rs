@@ -93,7 +93,10 @@ Write to a file, split into 1 MB parts:
 $ crunch-rs 1 6 abc -b 1mb -o out
 ```
 
-Output goes to stdout (or the file), errors to stderr.
+Output goes to stdout (or the file), errors to stderr. Ctrl-C (SIGINT) or
+SIGTERM stops a run between two lines and flushes what was generated, so
+`-o` and split files end on a whole line; the exit status is the usual 130
+or 143.
 
 ## Compared with the original
 

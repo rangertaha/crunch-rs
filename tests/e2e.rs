@@ -612,3 +612,60 @@ fn impossible_line_length_is_an_error_not_a_panic() {
     assert_eq!(fs::read_to_string(&path).unwrap(), "keep\n");
     fs::remove_file(&path).ok();
 }
+
+/// Start a run, let it get going, then send `signal`. With `ab -d 1` it
+/// writes a few lines quickly and then spends a long time on lines it skips.
+#[cfg(unix)]
+fn interrupt(args: &[&str], signal: &str) -> std::process::ExitStatus {
+    use std::process::{Command as StdCommand, Stdio};
+    let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .args(args)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let killed = StdCommand::new("kill")
+        .args([signal, &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    child.wait().unwrap()
+}
+
+#[cfg(unix)]
+#[test]
+fn signals_flush_whole_lines_and_exit_by_signal() {
+    use std::os::unix::process::ExitStatusExt;
+    let out = tmp("sig.txt");
+    let path = out.to_str().unwrap();
+    for (signal, number) in [("-INT", 2), ("-TERM", 15)] {
+        let status = interrupt(&["1", "60", "ab", "-d", "1", "-o", path], signal);
+        assert_eq!(status.signal(), Some(number), "{signal}");
+        let text = fs::read_to_string(&out).unwrap();
+        assert!(
+            text.starts_with("a\nb\nab\nba\naba\nbab\n"),
+            "{signal}: {text:?}"
+        );
+        assert!(text.ends_with('\n'), "{signal}");
+    }
+    fs::remove_file(&out).unwrap();
+
+    // Split files: every file written so far is complete.
+    let base = tmp("sigsplit");
+    let base_s = base.to_str().unwrap();
+    let status = interrupt(
+        &["1", "60", "ab", "-d", "1", "-c", "4", "-o", base_s],
+        "-TERM",
+    );
+    assert_eq!(status.signal(), Some(15));
+    let mut joined = String::new();
+    for n in 1.. {
+        let Ok(part) = fs::read_to_string(format!("{base_s}.{n:03}")) else {
+            break;
+        };
+        assert!(part.ends_with('\n') && part.lines().count() <= 4);
+        joined.push_str(&part);
+        fs::remove_file(format!("{base_s}.{n:03}")).unwrap();
+    }
+    assert!(joined.starts_with("a\nb\nab\nba\naba\nbab\n"), "{joined:?}");
+}

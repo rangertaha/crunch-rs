@@ -33,6 +33,8 @@ All notable changes to this project are kept here. The format follows
 - --count shows sizes in the same powers of 1000 that -b uses.
 - Split file numbers get more digits when a run needs over 999 files, so the
   names still sort in output order.
+- SIGINT and SIGTERM now stop a run between two lines and flush its output,
+  so -o and split files no longer end in a half-written line.
 - The aarch64 tarball now includes the man page and completions.
 
 [Unreleased]: https://github.com/rangertaha/crunch-rs/compare/v0.1.0...HEAD

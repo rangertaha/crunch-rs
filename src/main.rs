@@ -1,9 +1,12 @@
 mod cli;
 
 use std::io::{self, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser};
+use signal_hook::consts::{SIGINT, SIGTERM};
 
 use cli::{Args, Cli};
 use crunch_rs::{
@@ -99,11 +102,90 @@ fn main() -> Result<()> {
         max_split_files(e.lines, e.bytes, longest as u128, cli.lines, max_bytes)
     });
     let mut sink = build_sink(&cli, max_bytes, files.to_string().len())?;
-    match run(&cli, min, max, sink.as_mut()).and_then(|()| sink.finish()) {
+    let signals = Signals::register().context("cannot set up signal handlers")?;
+    let mut sink = Stoppable {
+        inner: sink.as_mut(),
+        signals: &signals,
+    };
+    match run(&cli, min, max, &mut sink).and_then(|()| sink.finish()) {
         // The reader went away (e.g. `| head`): stop quietly.
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        // SIGINT or SIGTERM: generation stopped between two lines. Flush
+        // what was generated, then die by the same signal so the caller
+        // sees the usual status (130, 143).
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+            let sig = signals.caught().expect("stopped only on a signal");
+            sink.finish()?;
+            signal_hook::low_level::emulate_default_handler(sig)?;
+            std::process::exit(128 + sig);
+        }
         Err(e) => Err(e.into()),
         Ok(()) => Ok(()),
+    }
+}
+
+/// SIGINT and SIGTERM, caught so a run stops on a line boundary with its
+/// output flushed. A second signal of the same kind ends the program at once.
+struct Signals {
+    /// The number of the signal caught, 0 before any.
+    caught: Arc<AtomicUsize>,
+}
+
+impl Signals {
+    fn register() -> io::Result<Self> {
+        let caught = Arc::new(AtomicUsize::new(0));
+        // A signal ignored on entry (`cmd &` in a script ignores SIGINT)
+        // stays ignored.
+        for sig in [SIGINT, SIGTERM].into_iter().filter(|&s| !ignored(s)) {
+            let seen = Arc::new(AtomicBool::new(false));
+            signal_hook::flag::register_conditional_default(sig, Arc::clone(&seen))?;
+            signal_hook::flag::register(sig, seen)?;
+            signal_hook::flag::register_usize(sig, Arc::clone(&caught), sig as usize)?;
+        }
+        Ok(Signals { caught })
+    }
+
+    fn caught(&self) -> Option<i32> {
+        match self.caught.load(Ordering::Relaxed) {
+            0 => None,
+            sig => Some(sig as i32),
+        }
+    }
+}
+
+/// True when `sig` was set to be ignored before the program started.
+#[cfg(unix)]
+fn ignored(sig: i32) -> bool {
+    // SAFETY: a null new action only reads the current one into `old`.
+    unsafe {
+        let mut old: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+    }
+}
+
+#[cfg(not(unix))]
+fn ignored(_sig: i32) -> bool {
+    false
+}
+
+/// Passes lines on to `inner` and asks generation to stop once a signal
+/// has been caught.
+struct Stoppable<'a> {
+    inner: &'a mut dyn LineSink,
+    signals: &'a Signals,
+}
+
+impl LineSink for Stoppable<'_> {
+    fn write_line(&mut self, line: &str) -> io::Result<()> {
+        self.inner.write_line(line)
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.inner.finish()
+    }
+
+    fn stop_requested(&self) -> bool {
+        self.signals.caught().is_some()
     }
 }
 
@@ -161,9 +243,9 @@ fn build_sink(cli: &Cli, max_bytes: Option<u64>, digits: usize) -> Result<Box<dy
     match &cli.output {
         Some(path) => {
             let f = std::fs::File::create(path).with_context(|| format!("cannot create {path}"))?;
-            Ok(Box::new(SingleSink::new(io::BufWriter::new(f))))
+            Ok(Box::new(SingleSink::new(f)))
         }
-        None => Ok(Box::new(SingleSink::new(io::BufWriter::new(io::stdout())))),
+        None => Ok(Box::new(SingleSink::new(io::stdout()))),
     }
 }
 

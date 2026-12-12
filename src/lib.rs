@@ -16,28 +16,60 @@ pub trait LineSink {
     fn finish(&mut self) -> io::Result<()> {
         Ok(())
     }
+
+    /// Asked before every candidate line, written or skipped by `-d`.
+    /// Returning true stops generation with [`io::ErrorKind::Interrupted`],
+    /// between two lines.
+    fn stop_requested(&self) -> bool {
+        false
+    }
 }
 
-/// Write `line` and its newline in a single call. A buffered writer then
-/// only ever passes whole lines on, so a run killed by a signal leaves files
-/// that end on a line boundary.
-fn write_whole_line(w: &mut impl Write, scratch: &mut Vec<u8>, line: &str) -> io::Result<()> {
+fn check_stop(sink: &dyn LineSink) -> io::Result<()> {
+    if sink.stop_requested() {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+    }
+    Ok(())
+}
+
+/// Write `line` and its newline so that they reach `w`'s destination in the
+/// same write: the buffer only ever passes whole lines on, and a file cut
+/// short by an error ends on a line boundary.
+fn write_whole_line<W: Write>(
+    w: &mut io::BufWriter<W>,
+    scratch: &mut Vec<u8>,
+    line: &str,
+) -> io::Result<()> {
+    let len = line.len() + 1;
+    if len <= w.capacity() {
+        if w.capacity() - w.buffer().len() < len {
+            w.flush()?;
+        }
+        w.write_all(line.as_bytes())?;
+        return w.write_all(b"\n");
+    }
+    // Longer than the buffer: one direct write of the line and newline.
     scratch.clear();
     scratch.extend_from_slice(line.as_bytes());
     scratch.push(b'\n');
     w.write_all(scratch)
 }
 
-/// Single destination: stdout or one file.
+/// Single destination: stdout or one file, buffered.
 pub struct SingleSink<W: Write> {
-    w: W,
+    w: io::BufWriter<W>,
     scratch: Vec<u8>,
 }
 
 impl<W: Write> SingleSink<W> {
     pub fn new(w: W) -> Self {
+        Self::with_capacity(8 * 1024, w)
+    }
+
+    /// Buffer `capacity` bytes before writing to `w`.
+    pub fn with_capacity(capacity: usize, w: W) -> Self {
         SingleSink {
-            w,
+            w: io::BufWriter::with_capacity(capacity, w),
             scratch: Vec::new(),
         }
     }
@@ -335,6 +367,7 @@ pub fn generate_brute(
             _ => idx.resize(len, 0),
         }
         loop {
+            check_stop(sink)?;
             line.clear();
             line.extend(idx.iter().map(|&i| set[i]));
             if dupes_ok(&line, max_dupes) {
@@ -396,6 +429,7 @@ pub fn generate_pattern(
     }
     let mut idx = pattern_start(positions, start)?.unwrap_or_else(|| vec![0usize; positions.len()]);
     loop {
+        check_stop(sink)?;
         let s: String = idx
             .iter()
             .enumerate()
@@ -450,6 +484,7 @@ pub fn generate_permute(words: &[String], sink: &mut dyn LineSink) -> io::Result
 }
 
 fn emit_perm(a: &[usize], words: &[String], sink: &mut dyn LineSink) -> io::Result<()> {
+    check_stop(sink)?;
     let s: String = a.iter().map(|&i| words[i].as_str()).collect();
     sink.write_line(&s)
 }
@@ -1090,8 +1125,7 @@ mod tests {
         // What reaches the file when a run is killed is whatever the buffer
         // has written so far: it must never stop inside a line.
         let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
-        let w = io::BufWriter::with_capacity(16, Chunks(seen.clone()));
-        let mut sink = SingleSink::new(w);
+        let mut sink = SingleSink::with_capacity(16, Chunks(seen.clone()));
         for line in [
             "x".repeat(16),
             "y".repeat(3),
@@ -1105,6 +1139,45 @@ mod tests {
         assert!(seen.iter().all(|c| c.ends_with(b"\n")), "{seen:?}");
         let all: Vec<u8> = seen.concat();
         assert_eq!(all.iter().filter(|&&b| b == b'\n').count(), 4);
+    }
+
+    /// Asks to stop once it holds `limit` lines.
+    struct StopAfter(Vec<String>, usize);
+    impl LineSink for StopAfter {
+        fn write_line(&mut self, line: &str) -> io::Result<()> {
+            self.0.push(line.to_string());
+            Ok(())
+        }
+        fn stop_requested(&self) -> bool {
+            self.0.len() >= self.1
+        }
+    }
+
+    #[test]
+    fn stop_requests_end_generation_between_lines() {
+        let words: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let pos = pattern_positions("%%");
+        type Run<'a> = &'a dyn Fn(&mut StopAfter) -> io::Result<()>;
+        let runs: [(Run, &[&str]); 3] = [
+            (
+                &|s| generate_brute(&['a', 'b'], 1, 3, None, None, s),
+                &["a", "b"],
+            ),
+            (&|s| generate_pattern(&pos, None, None, s), &["00", "01"]),
+            (&|s| generate_permute(&words, s), &["abc", "bac"]),
+        ];
+        for (run, want) in runs {
+            let mut sink = StopAfter(Vec::new(), 2);
+            let err = run(&mut sink).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+            assert_eq!(sink.0, want);
+        }
+        // Lines skipped by -d still check: `ab -d 1` writes only two lines
+        // per length, so a stop must not wait for the next written one.
+        let mut sink = StopAfter(Vec::new(), 4);
+        let err = generate_brute(&['a', 'b'], 1, 200, None, Some(1), &mut sink).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(sink.0, ["a", "b", "ab", "ba"]);
     }
 
     #[test]
