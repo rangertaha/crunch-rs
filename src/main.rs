@@ -136,13 +136,45 @@ impl Signals {
         let caught = Arc::new(AtomicUsize::new(0));
         // A signal ignored on entry (`cmd &` in a script ignores SIGINT)
         // stays ignored.
-        for sig in [SIGINT, SIGTERM].into_iter().filter(|&s| !ignored(s)) {
+        let sigs: Vec<i32> = [SIGINT, SIGTERM]
+            .into_iter()
+            .filter(|&s| !ignored(s))
+            .collect();
+        for &sig in &sigs {
             let seen = Arc::new(AtomicBool::new(false));
             signal_hook::flag::register_conditional_default(sig, Arc::clone(&seen))?;
             signal_hook::flag::register(sig, seen)?;
             signal_hook::flag::register_usize(sig, Arc::clone(&caught), sig as usize)?;
         }
+        Self::watchdog(&sigs, Arc::clone(&caught))?;
         Ok(Signals { caught })
+    }
+
+    /// A write blocked on a reader that has stalled would keep the run from
+    /// ever reaching the next line. If it has not ended a moment after the
+    /// signal, end it the default way.
+    #[cfg(unix)]
+    fn watchdog(sigs: &[i32], caught: Arc<AtomicUsize>) -> io::Result<()> {
+        use std::io::Read;
+        use std::os::unix::net::UnixStream;
+        let (mut rx, tx) = UnixStream::pair()?;
+        for &sig in sigs {
+            signal_hook::low_level::pipe::register(sig, tx.try_clone()?)?;
+        }
+        std::thread::spawn(move || {
+            if rx.read(&mut [0]).is_ok_and(|n| n > 0) {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let sig = caught.load(Ordering::Relaxed) as i32;
+                let _ = signal_hook::low_level::emulate_default_handler(sig);
+                std::process::exit(128 + sig);
+            }
+        });
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn watchdog(_sigs: &[i32], _caught: Arc<AtomicUsize>) -> io::Result<()> {
+        Ok(())
     }
 
     fn caught(&self) -> Option<i32> {

@@ -729,3 +729,38 @@ fn disk_full_errors_name_the_file() {
     fs::remove_file(&first).unwrap();
     assert!(err.contains(&format!("cannot write to {second}")), "{err}");
 }
+
+#[cfg(unix)]
+#[test]
+fn signal_ends_a_run_blocked_on_a_stalled_reader() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command as StdCommand, Stdio};
+    use std::time::{Duration, Instant};
+    // Nobody reads the pipe: once it is full, every write blocks.
+    let mut child = StdCommand::new(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .args(["1", "8", "abcdefgh"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = child.id().to_string();
+    assert!(
+        StdCommand::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            panic!("still running 10 s after SIGTERM");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(status.signal(), Some(15));
+}
