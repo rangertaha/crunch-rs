@@ -56,16 +56,19 @@ bb
 
 $ crunch-rs 0 0 -t pass%
 $ crunch-rs -p cat dog
-$ crunch-rs 1 6 abc -b 1mb -o out</pre>
+$ crunch-rs 3 3 abc + 123 '!@#' -t @%^
+$ crunch-rs 1 8 -f /usr/share/crunch/charset.lst mixalpha-numeric-all-space -o wordlist.txt
+$ crunch-rs 1 6 abcdefgh -b 1mb -o START -z gzip</pre>
 <img src="images/count.png" alt="crunch-rs count estimate">
 
-<h2>Compared with the original</h2>
+<h2>Compatibility with crunch</h2>
 <p>A clean-room reimplementation, written from the public man page and behavior
-rather than the original source. Charset and pattern output matches the original
-byte for byte (7 of 7 comparison cases). Three differences are intentional:
-permutations produce the same set in a different order, the symbol set uses
-different characters, and with -t a -d limit applies to every position, not only
-to @ positions.</p>
+rather than the original source. It takes crunch's command line (-b, -c, -d, -e,
+-f, -i, -l, -o and -o START, -p, -q, -r, -s, -t, -u, -z), so scripts written for
+crunch work with it, and its output matches the original byte for byte in every
+case of the comparison script. It prints no size preamble and starts without a
+pause (use --count to see the size first), -o START parts never go over -b and
+hold exactly -c lines, and -m, which crunch merged into -p, is not supported.</p>
 <table><tr>
 <td><strong>crunch-rs</strong><br><img src="images/rs-pattern.png" alt="crunch-rs"></td>
 <td><strong>crunch (original)</strong><br><img src="images/orig-pattern.png" alt="original crunch"></td>

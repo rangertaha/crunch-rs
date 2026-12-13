@@ -72,31 +72,6 @@ fn output_file() {
 }
 
 #[test]
-fn split_by_lines() {
-    let base = tmp("split");
-    bin()
-        .args(["1", "2", "ab", "-c", "2", "-o"])
-        .arg(&base)
-        .assert()
-        .success();
-    // 6 lines, 2 per file -> 3 files
-    let f1 = format!("{}.001", base.display());
-    let f2 = format!("{}.002", base.display());
-    let f3 = format!("{}.003", base.display());
-    assert_eq!(fs::read_to_string(&f1).unwrap(), "a\nb\n");
-    assert_eq!(fs::read_to_string(&f2).unwrap(), "aa\nab\n");
-    assert_eq!(fs::read_to_string(&f3).unwrap(), "ba\nbb\n");
-    fs::remove_file(&f1).ok();
-    fs::remove_file(&f2).ok();
-    fs::remove_file(&f3).ok();
-}
-
-#[test]
-fn split_requires_output() {
-    bin().args(["1", "2", "ab", "-c", "2"]).assert().failure();
-}
-
-#[test]
 fn broken_pipe_exits_quietly() {
     use std::io::{BufRead, BufReader};
     use std::process::{Command as StdCommand, Stdio};
@@ -399,52 +374,6 @@ fn permute_rejects_options_it_cannot_apply() {
     }
 }
 
-#[test]
-fn split_names_sort_in_output_order() {
-    let dir = tmp("many");
-    fs::create_dir_all(&dir).unwrap();
-    let base = dir.join("part");
-    let all = stdout_of(&["1", "4", "abcdefghij"]);
-    for split in [
-        &["-c", "10"][..],
-        &["-b", "50"][..],
-        &["-c", "10", "-b", "50"][..],
-    ] {
-        bin()
-            .args(["1", "4", "abcdefghij", "-o"])
-            .arg(&base)
-            .args(split)
-            .assert()
-            .success();
-        let mut names: Vec<PathBuf> = fs::read_dir(&dir)
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        assert!(names.len() > 999, "{split:?}: {}", names.len());
-        names.sort();
-        let joined: String = names
-            .iter()
-            .map(|p| fs::read_to_string(p).unwrap())
-            .collect();
-        assert_eq!(joined, all, "{split:?}");
-        for p in names {
-            fs::remove_file(p).unwrap();
-        }
-    }
-    fs::remove_dir(&dir).ok();
-    // Small runs keep three digits.
-    let base = tmp("few");
-    bin()
-        .args(["1", "1", "ab", "-c", "1", "-o"])
-        .arg(&base)
-        .assert()
-        .success();
-    for n in ["001", "002"] {
-        let p = format!("{}.{n}", base.display());
-        assert!(fs::remove_file(&p).is_ok(), "{p}");
-    }
-}
-
 /// Exit code and stderr of a run that is expected to fail.
 fn failure_of(args: &[&str]) -> (Option<i32>, String) {
     let out = bin().args(args).output().unwrap();
@@ -498,28 +427,6 @@ fn bad_size_and_option_errors() {
 fn version_flag() {
     let text = stdout_of(&["--version"]);
     assert_eq!(text, format!("crunch-rs {}\n", env!("CARGO_PKG_VERSION")));
-}
-
-#[test]
-fn split_by_size_keeps_lines_whole() {
-    let base = tmp("bysize");
-    bin()
-        .args(["-t", "a%", "-b", "9", "-o"])
-        .arg(&base)
-        .assert()
-        .success();
-    let parts: Vec<String> = ["001", "002", "003", "004"]
-        .iter()
-        .map(|n| fs::read_to_string(format!("{}.{n}", base.display())).unwrap())
-        .collect();
-    assert_eq!(
-        parts,
-        ["a0\na1\na2\n", "a3\na4\na5\n", "a6\na7\na8\n", "a9\n"]
-    );
-    assert!(!PathBuf::from(format!("{}.005", base.display())).exists());
-    for n in ["001", "002", "003", "004"] {
-        fs::remove_file(format!("{}.{n}", base.display())).ok();
-    }
 }
 
 #[test]
@@ -650,24 +557,39 @@ fn signals_flush_whole_lines_and_exit_by_signal() {
     }
     fs::remove_file(&out).unwrap();
 
-    // Split files: every file written so far is complete.
-    let base = tmp("sigsplit");
-    let base_s = base.to_str().unwrap();
+    // -o START: every part is complete, and the one being written stays
+    // as START for -r.
+    let dir = tmp("sigparts");
+    fs::create_dir(&dir).unwrap();
+    let work = dir.join("START");
     let status = interrupt(
-        &["1", "60", "ab", "-d", "1", "-c", "4", "-o", base_s],
+        &[
+            "1",
+            "60",
+            "ab",
+            "-d",
+            "1",
+            "-c",
+            "4",
+            "-o",
+            work.to_str().unwrap(),
+        ],
         "-TERM",
     );
     assert_eq!(status.signal(), Some(15));
-    let mut joined = String::new();
-    for n in 1.. {
-        let Ok(part) = fs::read_to_string(format!("{base_s}.{n:03}")) else {
-            break;
-        };
-        assert!(part.ends_with('\n') && part.lines().count() <= 4);
-        joined.push_str(&part);
-        fs::remove_file(format!("{base_s}.{n:03}")).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("a-ba.txt")).unwrap(),
+        "a\nb\nab\nba\n"
+    );
+    for entry in fs::read_dir(&dir).unwrap() {
+        let part = fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(
+            part.ends_with('\n') && part.lines().count() <= 4,
+            "{part:?}"
+        );
     }
-    assert!(joined.starts_with("a\nb\nab\nba\naba\nbab\n"), "{joined:?}");
+    assert!(work.exists());
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[cfg(unix)]
@@ -691,12 +613,19 @@ fn output_paths_need_not_be_utf8() {
         .arg(&path)
         .assert()
         .success();
-    for (n, want) in [("001", "a\n"), ("002", "b\n")] {
-        let mut part = path.clone().into_os_string();
-        part.push(format!(".{n}"));
-        assert_eq!(fs::read_to_string(&part).unwrap(), want);
-        fs::remove_file(&part).unwrap();
-    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a\n");
+    fs::remove_file(&path).unwrap();
+
+    // -o START in a directory whose name is not UTF-8.
+    fs::create_dir(&path).unwrap();
+    bin()
+        .args(["1", "1", "ab", "-c", "1", "-o"])
+        .arg(path.join("START"))
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(path.join("a-a.txt")).unwrap(), "a\n");
+    assert_eq!(fs::read_to_string(path.join("b-b.txt")).unwrap(), "b\n");
+    fs::remove_dir_all(&path).unwrap();
 }
 
 #[cfg(target_os = "linux")]
@@ -718,16 +647,17 @@ fn disk_full_errors_name_the_file() {
     let err = err_of(raw().args(["1", "1", "ab"]).stdout(full));
     assert!(err.contains("cannot write to stdout"), "{err}");
 
-    // The disk fills up while the second split file is being written.
-    let base = tmp("full-split");
-    let second = format!("{}.002", base.display());
-    std::os::unix::fs::symlink("/dev/full", &second).unwrap();
-    let err = err_of(raw().args(["1", "3", "ab", "-c", "4", "-o"]).arg(&base));
-    fs::remove_file(&second).unwrap();
-    let first = format!("{}.001", base.display());
-    assert_eq!(fs::read_to_string(&first).unwrap(), "a\nb\naa\nab\n");
-    fs::remove_file(&first).unwrap();
-    assert!(err.contains(&format!("cannot write to {second}")), "{err}");
+    // The disk is full for the -o START working file.
+    let dir = tmp("full-parts");
+    fs::create_dir(&dir).unwrap();
+    let work = dir.join("START");
+    std::os::unix::fs::symlink("/dev/full", &work).unwrap();
+    let err = err_of(raw().args(["1", "3", "ab", "-c", "4", "-o"]).arg(&work));
+    assert!(
+        err.contains(&format!("cannot write to {}", work.display())),
+        "{err}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 #[cfg(unix)]
@@ -792,4 +722,847 @@ fn a_signal_ignored_on_entry_stays_ignored() {
     let text = fs::read_to_string(&out).unwrap();
     assert!(text.starts_with("a\nb\nab\nba\n") && text.ends_with('\n'));
     fs::remove_file(&out).unwrap();
+}
+
+#[test]
+fn symbols_match_crunch() {
+    // The set and order crunch 3.6 prints for `crunch 1 1 -t ^`.
+    let out = stdout_of(&["1", "1", "-t", "^"]);
+    let want: String = "!@#$%^&*()-_+=~`[]{}|\\:;\"'<>,.?/ "
+        .chars()
+        .map(|c| format!("{c}\n"))
+        .collect();
+    assert_eq!(out, want);
+}
+
+#[test]
+fn permutations_come_in_crunch_order() {
+    assert_eq!(
+        stdout_of(&["4", "5", "-p", "dog", "cat", "bird"]),
+        "birdcatdog\nbirddogcat\ncatbirddog\ncatdogbird\ndogbirdcat\ndogcatbird\n"
+    );
+    assert_eq!(
+        stdout_of(&["1", "1", "-p", "cBa"]),
+        "Bac\nBca\naBc\nacB\ncBa\ncaB\n"
+    );
+}
+
+#[test]
+fn zero_min_length_includes_the_empty_line() {
+    assert_eq!(stdout_of(&["0", "1", "ab"]), "\na\nb\n");
+    assert_eq!(
+        stdout_of(&["0", "1", "ab", "--count"]),
+        "lines: 3\nbytes: 5 (5 B)\n"
+    );
+}
+
+/// Lines joined with newlines, each one ended.
+fn lines(items: &[&str]) -> String {
+    items.iter().map(|l| format!("{l}\n")).collect()
+}
+
+#[test]
+fn charsets_for_each_placeholder() {
+    // crunch's example 11: lowercase, + for the default uppercase, digits,
+    // symbols.
+    let out = stdout_of(&["3", "3", "abc", "+", "123", "!@#", "-t", "@%^"]);
+    assert_eq!(out.lines().count(), 27);
+    assert!(out.starts_with("a1!\na1@\na1#\na2!\n"));
+    assert!(out.ends_with("c3!\nc3@\nc3#\n"));
+    // + keeps the default lowercase, the second set is for `,`.
+    let out = stdout_of(&["2", "2", "+", "XY", "-t", ",@"]);
+    assert_eq!(out.lines().count(), 52);
+    assert!(out.starts_with("Xa\nXb\n") && out.ends_with("Yy\nYz\n"));
+    // Charset mode uses only the first.
+    assert_eq!(
+        stdout_of(&["2", "2", "ab", "cd"]),
+        lines(&["aa", "ab", "ba", "bb"])
+    );
+    let (code, err) = failure_of(&["1", "1", "a", "b", "c", "d", "e"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("at most 4 charsets"), "{err}");
+}
+
+#[test]
+fn dupe_limits_per_placeholder() {
+    // Expected output from crunch 3.6 for the same arguments.
+    assert_eq!(
+        stdout_of(&["3", "3", "ab", "-d", "2@"]),
+        lines(&["aab", "aba", "abb", "baa", "bab", "bba"])
+    );
+    assert_eq!(
+        stdout_of(&["3", "3", "abc", "+", "01", "-t", "@%%", "-d", "1%"]),
+        lines(&["a01", "a10", "b01", "b10", "c01", "c10"])
+    );
+    // The last limit given for a placeholder wins.
+    assert_eq!(
+        stdout_of(&["4", "4", "ab", "-d", "2@", "-d", "1"]),
+        lines(&["abab", "baba"])
+    );
+    // A plain number limits only @ positions with -t.
+    assert_eq!(
+        stdout_of(&["4", "4", "ab", "+", "01", "-t", "@@%%", "-d", "1"]),
+        lines(&[
+            "ab00", "ab01", "ab10", "ab11", "ba00", "ba01", "ba10", "ba11"
+        ])
+    );
+    // A run that crosses a literal is still limited.
+    assert_eq!(
+        stdout_of(&["3", "3", "ab", "-t", "@a@", "-d", "1"]),
+        "bab\n"
+    );
+    for args in [
+        &[
+            "4", "4", "ab", "+", "01", "-t", "@@%%", "-d", "1%", "-d", "1",
+        ][..],
+        &["3", "3", "-t", "a@a", "-d", "1"],
+    ] {
+        assert_count_matches(args);
+    }
+}
+
+#[test]
+fn bad_dupe_limits_are_named() {
+    for bad in ["x", "0", "2x", "@", "1@@"] {
+        let (code, err) = failure_of(&["3", "3", "ab", "-d", bad]);
+        assert_eq!(code, Some(1), "{bad}");
+        assert!(err.contains("-d needs a number above 0"), "{bad}: {err}");
+    }
+    let (code, err) = failure_of(&["3", "3", "a1", "-d", "1%"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("-d N% only applies with -t"), "{err}");
+}
+
+/// A charset list in the format of crunch's charset.lst.
+fn charset_list() -> PathBuf {
+    let path = tmp("charset.lst");
+    fs::write(
+        &path,
+        "# comment = [xyz]\n\nhex-lower = [0123456789abcdef]\nnumeric                       = [0123456789]\nsym-all \t = [!=[]{}]\nlalpha-sv = [abc\u{e5}\u{e4}\u{f6}]\nupper-ab = [AB]\n",
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn charsets_from_a_list_file() {
+    let list = charset_list();
+    let f = list.to_str().unwrap();
+    assert_eq!(
+        stdout_of(&["1", "1", "-f", f, "hex-lower"]).lines().count(),
+        16
+    );
+    // Brackets and = inside a set, and a tab before the =.
+    assert_eq!(
+        stdout_of(&["1", "1", "-f", f, "sym-all"]),
+        lines(&["!", "=", "[", "]", "{", "}"])
+    );
+    assert_eq!(
+        stdout_of(&["1", "1", "-f", f, "lalpha-sv"]),
+        lines(&["a", "b", "c", "å", "ä", "ö"])
+    );
+    // Names fill @ , % ^ in order, + keeps a default; -f replaces CHARSET.
+    assert_eq!(
+        stdout_of(&["2", "2", "xy", "-f", f, "numeric", "upper-ab", "-t", "@,"]),
+        lines(&[
+            "0A", "0B", "1A", "1B", "2A", "2B", "3A", "3B", "4A", "4B", "5A", "5B", "6A", "6B",
+            "7A", "7B", "8A", "8B", "9A", "9B"
+        ])
+    );
+    assert_eq!(
+        stdout_of(&["2", "2", "-f", f, "+", "upper-ab", "-t", ",,"]),
+        lines(&["AA", "AB", "BA", "BB"])
+    );
+    let (code, err) = failure_of(&["1", "1", "-f", f, "nosuch"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("charset nosuch not found in"), "{err}");
+    let (code, err) = failure_of(&["1", "1", "-f", "/nonexistent/charset.lst", "numeric"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("cannot read /nonexistent/charset.lst"),
+        "{err}"
+    );
+    fs::remove_file(list).unwrap();
+}
+
+#[test]
+fn crunch_charset_list_when_installed() {
+    let lst = "/usr/share/crunch/charset.lst";
+    if !std::path::Path::new(lst).exists() {
+        return;
+    }
+    let out = stdout_of(&["1", "1", "-f", lst, "mixalpha-numeric-all-space"]);
+    assert_eq!(out.lines().count(), 95);
+    assert!(out.starts_with("a\nb\n") && out.ends_with("/\n \n"));
+}
+
+#[test]
+fn literal_placeholders() {
+    // crunch's example 15: the @ is kept, the rest are placeholders.
+    let out = stdout_of(&["7", "7", "-t", "p@ss,%^", "-l", "a@aaaaa"]);
+    assert_eq!(out.lines().count(), 26 * 10 * 33);
+    assert!(out.starts_with("p@ssA0!\np@ssA0@\n") && out.ends_with("p@ssZ9/\np@ssZ9 \n"));
+    // Only a matching character marks a literal.
+    assert_eq!(
+        stdout_of(&["3", "3", "-t", "a@%", "-l", "aa%"])
+            .lines()
+            .count(),
+        26
+    );
+    assert_eq!(
+        stdout_of(&["3", "3", "-t", "a%%", "-l", "a@a"])
+            .lines()
+            .count(),
+        100
+    );
+    assert_eq!(stdout_of(&["3", "3", "-t", "@@%", "-l", "@@%"]), "@@%\n");
+    let (code, err) = failure_of(&["3", "3", "-t", "a@%", "-l", "a@"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("-l must be as long as the pattern (3 characters), got 2"),
+        "{err}"
+    );
+    let (code, err) = failure_of(&["3", "3", "ab", "-l", "aaa"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("-l needs -t"), "{err}");
+}
+
+#[test]
+fn inverted_order() {
+    // Expected output from crunch 3.6 for the same arguments.
+    assert_eq!(
+        stdout_of(&["2", "2", "abc", "-i"]),
+        lines(&["aa", "ba", "ca", "ab", "bb", "cb", "ac", "bc", "cc"])
+    );
+    assert_eq!(
+        stdout_of(&["1", "2", "ab", "-i"]),
+        lines(&["a", "b", "aa", "ba", "ab", "bb"])
+    );
+    assert_eq!(
+        stdout_of(&["2", "2", "abc", "-i", "-s", "ba"]),
+        lines(&["ba", "ca", "ab", "bb", "cb", "ac", "bc", "cc"])
+    );
+    assert_eq!(
+        stdout_of(&["2", "2", "abc", "-i", "-e", "ab"]),
+        lines(&["aa", "ba", "ca", "ab"])
+    );
+    // With a pattern, the leftmost placeholder changes fastest.
+    let out = stdout_of(&["0", "0", "-t", "@x%", "-i"]);
+    assert!(
+        out.starts_with("ax0\nbx0\n") && out.ends_with("yx9\nzx9\n"),
+        "{out}"
+    );
+    for args in [
+        &["2", "3", "abc", "-i", "-s", "ca", "-d", "1"][..],
+        &[
+            "0", "0", "-t", "@@%", "-i", "-s", "ba0", "-e", "ab9", "-d", "1",
+        ],
+    ] {
+        assert_count_matches(args);
+    }
+}
+
+#[test]
+fn end_string() {
+    // Expected output from crunch 3.6 for the same arguments.
+    assert_eq!(
+        stdout_of(&["2", "2", "abc", "-e", "bb"]),
+        lines(&["aa", "ab", "ac", "ba", "bb"])
+    );
+    assert_eq!(
+        stdout_of(&["2", "2", "abc", "-s", "ab", "-e", "bb"]),
+        lines(&["ab", "ac", "ba", "bb"])
+    );
+    assert_eq!(stdout_of(&["2", "2", "abc", "-e", "ab", "-d", "1"]), "ab\n");
+    let out = stdout_of(&["3", "3", "-t", "a@%", "-e", "ab3"]);
+    assert_eq!(out.lines().count(), 14);
+    assert!(out.ends_with("ab2\nab3\n"));
+    // Shorter lengths come before the end string.
+    assert_eq!(
+        stdout_of(&["1", "2", "ab", "-e", "aa"]),
+        lines(&["a", "b", "aa"])
+    );
+    for args in [
+        &["1", "3", "abc", "-e", "bca", "-d", "2"][..],
+        &["1", "3", "abc", "-s", "ab", "-e", "bca"],
+        &["0", "0", "-t", "@%", "-s", "b5", "-e", "c2"],
+    ] {
+        assert_count_matches(args);
+    }
+}
+
+#[test]
+fn unreachable_end_strings_are_errors() {
+    for (args, msg) in [
+        (
+            &["1", "3", "ab", "-e", "ab"][..],
+            "must be the maximum length 3, got 2",
+        ),
+        (
+            &["2", "2", "abc", "-e", "zz"],
+            "end character 'z' is not in the charset",
+        ),
+        (
+            &["2", "2", "abc", "-s", "bb", "-e", "ab"],
+            "comes before the start string",
+        ),
+        (
+            &["2", "2", "abc", "-e", "aa", "-d", "1"],
+            "has a run longer than -d allows",
+        ),
+        (
+            &["0", "0", "-t", "@%", "-e", "a"],
+            "end string length 1 does not match the pattern length 2",
+        ),
+        (&["-p", "ab", "-e", "ba"], "-e does not apply to -p"),
+        (&["-p", "ab", "-i"], "-i does not apply to -p"),
+    ] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains(msg), "{args:?}: {err}");
+    }
+}
+
+#[test]
+fn permute_lines_of_a_file() {
+    let words = tmp("words.txt");
+    // Empty lines are skipped; the last line needs no newline.
+    fs::write(&words, "dog\nCat\n\nbird").unwrap();
+    let w = words.to_str().unwrap();
+    // Expected output from crunch 3.6 for the same file.
+    assert_eq!(
+        stdout_of(&["1", "1", "-q", w]),
+        lines(&[
+            "Catbirddog",
+            "Catdogbird",
+            "birdCatdog",
+            "birddogCat",
+            "dogCatbird",
+            "dogbirdCat"
+        ])
+    );
+    assert_eq!(
+        stdout_of(&["-q", w, "--count"]),
+        "lines: 6\nbytes: 66 (66 B)\n"
+    );
+    let (code, err) = failure_of(&["-q", w, "-p", "a"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("-p and -q cannot be used together"), "{err}");
+    let (code, err) = failure_of(&["-q", w, "-s", "x"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("-s does not apply to -p"), "{err}");
+    fs::write(&words, "\n\n").unwrap();
+    let (code, err) = failure_of(&["-q", w]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("nothing to permute"), "{err}");
+    fs::remove_file(&words).unwrap();
+    let (code, err) = failure_of(&["-q", w]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("cannot read"), "{err}");
+}
+
+/// A fresh, empty directory for one test.
+fn fresh_dir(name: &str) -> PathBuf {
+    let dir = tmp(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    dir
+}
+
+/// The files in `dir` and their contents, sorted by name.
+fn files_in(dir: &std::path::Path) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let p = e.unwrap().path();
+            let name = p.file_name().unwrap().to_str().unwrap().to_string();
+            (name, fs::read_to_string(&p).unwrap_or_default())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn names(files: &[(String, String)]) -> Vec<&str> {
+    files.iter().map(|(n, _)| n.as_str()).collect()
+}
+
+#[test]
+fn start_parts_by_lines() {
+    let dir = fresh_dir("parts-lines");
+    let work = dir.join("START");
+    let w = work.to_str().unwrap();
+    // The names crunch 3.6 gives for the same arguments.
+    bin()
+        .args(["2", "2", "abc", "-c", "3", "-o", w])
+        .assert()
+        .success();
+    let files = files_in(&dir);
+    assert_eq!(names(&files), ["aa-ac.txt", "ba-bc.txt", "ca-cc.txt"]);
+    assert_eq!(files[1].1, "ba\nbb\nbc\n");
+    fs::remove_dir_all(&dir).unwrap();
+
+    let dir = fresh_dir("parts-lines2");
+    let w = dir.join("START");
+    bin()
+        .args(["1", "2", "ab", "-c", "4", "-o"])
+        .arg(&w)
+        .assert()
+        .success();
+    let files = files_in(&dir);
+    assert_eq!(names(&files), ["a-ab.txt", "ba-bb.txt"]);
+    assert_eq!(files[0].1, "a\nb\naa\nab\n");
+    // Without -c or -b, one file.
+    fs::remove_dir_all(&dir).unwrap();
+    let dir = fresh_dir("parts-one");
+    bin()
+        .args(["2", "2", "ab", "-o"])
+        .arg(dir.join("START"))
+        .assert()
+        .success();
+    assert_eq!(
+        files_in(&dir),
+        [("aa-bb.txt".into(), lines(&["aa", "ab", "ba", "bb"]))]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn start_parts_by_size() {
+    let dir = fresh_dir("parts-size");
+    let w = dir.join("START");
+    // Lines are never cut, and a part never goes over the size.
+    bin()
+        .args(["-t", "a%", "-b", "9", "-o"])
+        .arg(&w)
+        .assert()
+        .success();
+    assert_eq!(
+        files_in(&dir),
+        [
+            ("a0-a2.txt".into(), "a0\na1\na2\n".into()),
+            ("a3-a5.txt".into(), "a3\na4\na5\n".into()),
+            ("a6-a8.txt".into(), "a6\na7\na8\n".into()),
+            ("a9-a9.txt".into(), "a9\n".into()),
+        ]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+
+    // The same parts as crunch 3.6 when the size is a whole number of lines.
+    let dir = fresh_dir("parts-kb");
+    bin()
+        .args(["4", "4", "abcdef", "-b", "1kb", "-o"])
+        .arg(dir.join("START"))
+        .assert()
+        .success();
+    let files = files_in(&dir);
+    assert_eq!(
+        names(&files),
+        [
+            "aaaa-afdb.txt",
+            "afdc-bfad.txt",
+            "bfae-cedf.txt",
+            "ceea-debb.txt",
+            "debc-eded.txt",
+            "edee-fdbf.txt",
+            "fdca-ffff.txt"
+        ]
+    );
+    assert!(files[..6].iter().all(|(_, text)| text.len() == 1000));
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn start_parts_hold_the_whole_output_in_order() {
+    let dir = fresh_dir("parts-all");
+    let all = stdout_of(&["1", "4", "abcdefghij"]);
+    bin()
+        .args(["1", "4", "abcdefghij", "-c", "1000", "-b", "3000", "-o"])
+        .arg(dir.join("START"))
+        .assert()
+        .success();
+    let mut files = files_in(&dir);
+    assert!(files.len() > 5);
+    // Each part is named after its first and last lines.
+    for (name, text) in &files {
+        let first = text.lines().next().unwrap();
+        let last = text.lines().last().unwrap();
+        assert_eq!(name, &format!("{first}-{last}.txt"));
+        assert!(text.lines().count() <= 1000 && text.len() <= 3000);
+    }
+    files.sort_by_key(|(_, text)| all.find(text.as_str()).unwrap());
+    let joined: String = files.into_iter().map(|(_, text)| text).collect();
+    assert_eq!(joined, all);
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn slashes_in_part_names_are_escaped() {
+    let dir = fresh_dir("parts-slash");
+    bin()
+        .args(["1", "1", "a/", "-c", "1", "-o"])
+        .arg(dir.join("START"))
+        .assert()
+        .success();
+    assert_eq!(
+        files_in(&dir),
+        [
+            ("%2F-%2F.txt".into(), "/\n".into()),
+            ("a-a.txt".into(), "a\n".into())
+        ]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn line_limit_without_start() {
+    // As in crunch, -c without -o START stops after that many lines.
+    assert_eq!(
+        stdout_of(&["2", "2", "abc", "-c", "3"]),
+        lines(&["aa", "ab", "ac"])
+    );
+    assert_eq!(
+        stdout_of(&["2", "2", "abc", "-s", "bb", "-c", "2"]),
+        lines(&["bb", "bc"])
+    );
+    assert_eq!(stdout_of(&["1", "1", "ab", "-c", "5"]), lines(&["a", "b"]));
+    assert_eq!(
+        stdout_of(&["1", "2", "ab", "-c", "3", "--count"]),
+        "lines: 3\nbytes: 7 (7 B)\n"
+    );
+    let path = tmp("limit.txt");
+    bin()
+        .args(["2", "2", "abc", "-c", "3", "-o"])
+        .arg(&path)
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        lines(&["aa", "ab", "ac"])
+    );
+    fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn options_that_need_start_or_o_warn() {
+    let out = bin().args(["2", "2", "ab", "-b", "1kb"]).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        lines(&["aa", "ab", "ba", "bb"])
+    );
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("warning: -b only applies with -o START; ignored"),
+        "{err}"
+    );
+    let out = bin().args(["1", "1", "ab", "-z", "gzip"]).output().unwrap();
+    assert!(out.status.success());
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        err.contains("warning: -z only applies with -o; ignored"),
+        "{err}"
+    );
+}
+
+#[test]
+fn resume_a_file() {
+    let path = tmp("resume.txt");
+    let p = path.to_str().unwrap();
+    // A cut-off last line is dropped and written again.
+    fs::write(&path, "aa\nab\na").unwrap();
+    bin()
+        .args(["2", "2", "abc", "-o", p, "-r"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        stdout_of(&["2", "2", "abc"])
+    );
+    // Nothing is left to do.
+    bin()
+        .args(["2", "2", "abc", "-o", p, "-r"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 9);
+    // -i: the last line is as printed.
+    fs::write(&path, "aa\nba\n").unwrap();
+    bin()
+        .args(["2", "2", "abc", "-i", "-o", p, "-r"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        stdout_of(&["2", "2", "abc", "-i"])
+    );
+    // Lines already written count towards -c.
+    fs::write(&path, "aa\nab\n").unwrap();
+    bin()
+        .args(["2", "2", "abc", "-c", "4", "-o", p, "-r"])
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        lines(&["aa", "ab", "ac", "ba"])
+    );
+    bin()
+        .args(["2", "2", "abc", "-c", "3", "-o", p, "-r"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 4);
+    // An empty file starts from the beginning.
+    fs::write(&path, "").unwrap();
+    bin()
+        .args(["1", "1", "ab", "-o", p, "-r"])
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "a\nb\n");
+    fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn resume_start_parts() {
+    let dir = fresh_dir("resume-parts");
+    let work = dir.join("START");
+    fs::write(&work, "aa\nab\n").unwrap();
+    bin()
+        .args(["2", "2", "abc", "-c", "4", "-r", "-o"])
+        .arg(&work)
+        .assert()
+        .success();
+    // The lines already in START count towards its -c.
+    assert_eq!(
+        files_in(&dir),
+        [
+            ("aa-ba.txt".into(), lines(&["aa", "ab", "ac", "ba"])),
+            ("bb-cb.txt".into(), lines(&["bb", "bc", "ca", "cb"])),
+            ("cc-cc.txt".into(), "cc\n".into()),
+        ]
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn resume_errors() {
+    let path = tmp("resume-bad.txt");
+    let p = path.to_str().unwrap();
+    for (args, msg) in [
+        (&["1", "1", "ab", "-r"][..], "-r needs -o"),
+        (
+            &["1", "1", "ab", "-r", "-o", p, "-s", "a"],
+            "-r cannot be used with -s",
+        ),
+        (
+            &["1", "1", "ab", "-r", "-o", p, "--count"],
+            "--count cannot be used with -r",
+        ),
+        (&["1", "1", "ab", "-r", "-o", p], "cannot resume from"),
+    ] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert!(err.contains(msg), "{args:?}: {err}");
+    }
+    // The last line must belong to the run.
+    fs::write(&path, "zz\n").unwrap();
+    let (code, err) = failure_of(&["2", "2", "abc", "-r", "-o", p]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("start character 'z' is not in the charset"),
+        "{err}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "zz\n");
+    fs::remove_file(&path).unwrap();
+}
+
+fn have(program: &str) -> bool {
+    std::process::Command::new(program)
+        .arg("--help")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok()
+}
+
+/// Decompress `path` to text with `program -dc`.
+fn unpack(program: &str, path: &std::path::Path) -> String {
+    let out = std::process::Command::new(program)
+        .arg("-dc")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{program} -dc {}", path.display());
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn compressed_output() {
+    for (format, program, ext) in [
+        ("gzip", "gzip", "gz"),
+        ("bzip2", "bzip2", "bz2"),
+        ("lzma", "xz", "lzma"),
+    ] {
+        if !have(program) {
+            continue;
+        }
+        let dir = fresh_dir(&format!("z-{format}"));
+        // A single -o file, replaced by its compressed form.
+        let out = dir.join("out.txt");
+        bin()
+            .args(["2", "2", "ab", "-z", format, "-o"])
+            .arg(&out)
+            .assert()
+            .success();
+        assert!(!out.exists());
+        let packed = dir.join(format!("out.txt.{ext}"));
+        assert_eq!(unpack(program, &packed), lines(&["aa", "ab", "ba", "bb"]));
+        fs::remove_file(packed).unwrap();
+        // -o START: every part, under its final name.
+        bin()
+            .args(["2", "2", "ab", "-c", "2", "-z", format, "-o"])
+            .arg(dir.join("START"))
+            .assert()
+            .success();
+        let files = files_in(&dir);
+        assert_eq!(
+            names(&files),
+            [format!("aa-ab.txt.{ext}"), format!("ba-bb.txt.{ext}")]
+        );
+        assert_eq!(
+            unpack(program, &dir.join(format!("ba-bb.txt.{ext}"))),
+            "ba\nbb\n"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[test]
+fn seven_zip_keeps_the_file() {
+    if !have("7z") {
+        return;
+    }
+    let dir = fresh_dir("z-7z");
+    bin()
+        .args(["2", "2", "ab", "-c", "2", "-z", "7z", "-o"])
+        .arg(dir.join("START"))
+        .assert()
+        .success();
+    let files = files_in(&dir);
+    assert_eq!(
+        names(&files),
+        ["aa-ab.txt", "aa-ab.txt.7z", "ba-bb.txt", "ba-bb.txt.7z"]
+    );
+    let out = std::process::Command::new("7z")
+        .args(["x", "-so"])
+        .arg(dir.join("ba-bb.txt.7z"))
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "ba\nbb\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn missing_compressor_is_named() {
+    let dir = fresh_dir("z-missing");
+    let out = bin()
+        .env("PATH", "/nonexistent")
+        .args(["1", "1", "ab", "-z", "gzip", "-o"])
+        .arg(dir.join("out.txt"))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr).unwrap();
+    assert!(err.contains("cannot run gzip to compress"), "{err}");
+    // The file itself is complete.
+    assert_eq!(fs::read_to_string(dir.join("out.txt")).unwrap(), "a\nb\n");
+    let (code, err) = failure_of(&["1", "1", "ab", "-z", "zip", "-o", "x"]);
+    assert_eq!(code, Some(2));
+    assert!(
+        err.contains("invalid value 'zip' for '--compress <FORMAT>'"),
+        "{err}"
+    );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn crunch_only_flags() {
+    // -u and --stdout change nothing.
+    assert_eq!(stdout_of(&["1", "1", "ab", "-u"]), "a\nb\n");
+    assert_eq!(stdout_of(&["1", "1", "ab", "--stdout"]), "a\nb\n");
+    let out = bin().args(["1", "1", "ab", "-u"]).output().unwrap();
+    assert!(out.stderr.is_empty(), "no preamble on stderr");
+    for args in [&["1", "1", "-m", "abc"][..], &["1", "1", "-m"]] {
+        let (code, err) = failure_of(args);
+        assert_eq!(code, Some(1));
+        assert!(
+            err.contains("-m is not supported: crunch merged it into -p, so use -p"),
+            "{err}"
+        );
+    }
+    // Hidden from the option lists, explained under compatibility.
+    let help = stdout_of(&["--help"]);
+    assert!(!help.contains("--stdout\n") && !help.contains("  -u"));
+    assert!(help.contains("Compatibility with crunch:"), "{help}");
+    let man = stdout_of(&["--man"]);
+    assert!(man.contains(".SH COMPATIBILITY\n"), "{man}");
+    assert!(
+        man.contains("\\-u and \\-\\-stdout are accepted and do nothing"),
+        "{man}"
+    );
+    assert!(man.find(".SH COMPATIBILITY").unwrap() < man.find(".SH VERSION").unwrap());
+}
+
+/// Debian's autopkgtest for crunch (debian/tests/control): `crunch 4 4`,
+/// which must exit 0 (stderr allowed). The output is every four-letter
+/// lowercase string in order, byte for byte what crunch 3.6 prints.
+#[test]
+fn debian_autopkgtest_crunch_4_4() {
+    let out = bin().args(["4", "4"]).output().unwrap();
+    assert!(out.status.success());
+    let letters = b'a'..=b'z';
+    let mut want = Vec::with_capacity(456_976 * 5);
+    for a in letters.clone() {
+        for b in letters.clone() {
+            for c in letters.clone() {
+                for d in letters.clone() {
+                    want.extend_from_slice(&[a, b, c, d, b'\n']);
+                }
+            }
+        }
+    }
+    assert_eq!(out.stdout.len(), 2_284_880);
+    assert!(out.stdout == want, "output differs from crunch 4 4");
+}
+
+#[test]
+fn compressing_a_file_in_the_current_directory() {
+    if !have("gzip") {
+        return;
+    }
+    let dir = fresh_dir("z-cwd");
+    bin()
+        .current_dir(&dir)
+        .args(["1", "1", "ab", "-z", "gzip", "-o", "out.txt"])
+        .assert()
+        .success();
+    assert_eq!(unpack("gzip", &dir.join("out.txt.gz")), "a\nb\n");
+    bin()
+        .current_dir(&dir)
+        .args(["1", "1", "ab", "-c", "1", "-z", "gzip", "-o", "START"])
+        .assert()
+        .success();
+    assert_eq!(unpack("gzip", &dir.join("b-b.txt.gz")), "b\n");
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn unreachable_pattern_end_strings_are_errors() {
+    let (code, err) = failure_of(&["0", "0", "-t", "@%", "-s", "b5", "-e", "a1"]);
+    assert_eq!(code, Some(1));
+    assert!(
+        err.contains("the end string \"a1\" comes before the start string"),
+        "{err}"
+    );
+    let (code, err) = failure_of(&["0", "0", "-t", "@@", "-d", "1", "-e", "aa"]);
+    assert_eq!(code, Some(1));
+    assert!(err.contains("has a run longer than -d allows"), "{err}");
 }

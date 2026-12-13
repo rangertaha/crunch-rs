@@ -13,8 +13,15 @@ fn orig_available() -> bool {
         .unwrap_or(false)
 }
 
+/// Standard output of `prog`, run in the temp directory: crunch writes files
+/// in the current directory for some options.
 fn run(prog: &std::ffi::OsStr, args: &[&str]) -> String {
-    let out = Command::new(prog).args(args).output().unwrap();
+    let out = Command::new(prog)
+        .args(args)
+        .current_dir(std::env::temp_dir())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
@@ -27,6 +34,8 @@ fn matches_original() {
     }
     let rs = cargo_bin("crunch-rs");
     let cases: &[&[&str]] = &[
+        // Debian's autopkgtest.
+        &["4", "4"],
         &["1", "3", "ab"],
         &["2", "2", "abc"],
         &["3", "3", "-t", "@@%"],
@@ -77,13 +86,14 @@ mod differential {
             proptest::option::of(1usize..3),
             any::<prop::sample::Index>(),
             any::<bool>(),
+            any::<bool>(),
         )
-            .prop_map(|(mut args, dupes, pick, resume)| {
-                // crunch applies a plain -d only to @ positions, crunch-rs to
-                // every position (see the README), so only brute force is
-                // compared with -d.
-                if let Some(d) = dupes.filter(|_| !args.contains(&"-t".to_string())) {
+            .prop_map(|(mut args, dupes, pick, resume, invert)| {
+                if let Some(d) = dupes {
                     args.extend(["-d".into(), d.to_string()]);
+                }
+                if invert {
+                    args.push("-i".into());
                 }
                 if resume {
                     // Resume from a line of the full output, chosen later.

@@ -34,7 +34,7 @@ copyright = "2026 Rangertaha"
 license-file = ["LICENSE", "0"]
 section = "utils"
 priority = "optional"
-extended-description = "Streams wordlists from a character set and length range, a -t pattern, or permutations of given words, with output splitting by lines or size."
+extended-description = "Streams wordlists from a character set and length range, a -t pattern, or permutations of given words. Takes crunch's command line, including -o START parts split by lines or size."
 assets = [
     ["target/release/crunch-rs", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/crunch-rs/README.md", "644"],

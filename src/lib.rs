@@ -5,7 +5,8 @@ use std::io::{self, Write};
 pub const LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 pub const UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 pub const DIGITS: &str = "0123456789";
-pub const SYMBOLS: &str = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+/// The symbols `^` stands for, in crunch's order (ending in a space).
+pub const SYMBOLS: &str = "!@#$%^&*()-_+=~`[]{}|\\:;\"'<>,.?/ ";
 
 /// Where generated lines are written. A sink may split output across several
 /// files once a line or byte budget is reached.
@@ -15,6 +16,13 @@ pub trait LineSink {
     /// Flush buffered output so write errors are reported, not lost on drop.
     fn finish(&mut self) -> io::Result<()> {
         Ok(())
+    }
+
+    /// Flush what was written when a run stops early, leaving the output as
+    /// it is for `-r` to continue (no renaming or compressing). Defaults to
+    /// [`LineSink::finish`].
+    fn suspend(&mut self) -> io::Result<()> {
+        self.finish()
     }
 
     /// Asked before every candidate line, written or skipped by `-d`.
@@ -85,54 +93,72 @@ impl<W: Write> LineSink for SingleSink<W> {
     }
 }
 
-/// Splits output into numbered files `<base>.001`, `<base>.002`, ... when a
-/// per-file line count or byte size is exceeded. Numbers are zero-padded to
-/// a fixed width (3 unless [`SplitSink::with_width`] says more) so the file
-/// names sort in output order.
-pub struct SplitSink {
-    base: std::path::PathBuf,
+/// crunch's `-o START`: lines go to a working file named `START`, which is
+/// renamed `<first line>-<last line>.txt` once it holds `max_lines` lines or
+/// the next line would take it past `max_bytes` bytes, and at the end. A run
+/// stopped early leaves its last part in `START`, to be continued with `-r`.
+pub struct ChunkSink {
+    work: std::path::PathBuf,
     max_lines: Option<u64>,
     max_bytes: Option<u64>,
-    width: usize,
-    index: u64,
+    current: Option<io::BufWriter<std::fs::File>>,
+    first: String,
+    last: String,
     lines: u64,
     bytes: u64,
-    current: Option<io::BufWriter<std::fs::File>>,
-    /// Name of the open file, for error messages.
-    path: String,
+    on_close: Option<OnClose>,
     scratch: Vec<u8>,
 }
 
-impl SplitSink {
+type OnClose = Box<dyn FnMut(&std::path::Path) -> io::Result<()>>;
+
+impl ChunkSink {
+    /// `work` is the working file; finished parts go next to it.
     pub fn new(
-        base: impl AsRef<std::path::Path>,
+        work: impl AsRef<std::path::Path>,
         max_lines: Option<u64>,
         max_bytes: Option<u64>,
     ) -> Self {
-        SplitSink {
-            base: base.as_ref().to_path_buf(),
+        ChunkSink {
+            work: work.as_ref().to_path_buf(),
             max_lines,
             max_bytes,
-            width: 3,
-            index: 0,
+            current: None,
+            first: String::new(),
+            last: String::new(),
             lines: 0,
             bytes: 0,
-            current: None,
-            path: String::new(),
+            on_close: None,
             scratch: Vec::new(),
         }
     }
 
-    /// Pad file numbers to at least `digits` digits.
-    pub fn with_width(mut self, digits: usize) -> Self {
-        self.width = self.width.max(digits);
+    /// Call `f` with each finished part once it has its final name (to
+    /// compress it, say).
+    pub fn on_close(mut self, f: impl FnMut(&std::path::Path) -> io::Result<()> + 'static) -> Self {
+        self.on_close = Some(Box::new(f));
+        self
+    }
+
+    /// Carry on with a working file that already holds `lines` lines and
+    /// `bytes` bytes, from `first` to `last`, opened for appending.
+    pub fn resume(
+        mut self,
+        file: std::fs::File,
+        first: String,
+        last: String,
+        lines: u64,
+        bytes: u64,
+    ) -> Self {
+        self.current = Some(io::BufWriter::new(file));
+        self.first = first;
+        self.last = last;
+        self.lines = lines;
+        self.bytes = bytes;
         self
     }
 
     fn rollover_needed(&self, line_len: u64) -> bool {
-        if self.current.is_none() {
-            return true;
-        }
         if let Some(m) = self.max_lines
             && self.lines >= m
         {
@@ -147,63 +173,146 @@ impl SplitSink {
         false
     }
 
-    fn write_error(&self, e: io::Error) -> io::Error {
-        io::Error::new(e.kind(), format!("cannot write to {}: {e}", self.path))
+    fn error(&self, what: &str, e: io::Error) -> io::Error {
+        let shown = self.work.display();
+        io::Error::new(e.kind(), format!("cannot {what} {shown}: {e}"))
     }
 
-    fn open_next(&mut self) -> io::Result<()> {
-        self.finish()?;
-        self.index += 1;
-        let mut path = self.base.clone().into_os_string();
-        path.push(format!(".{:0w$}", self.index, w = self.width));
-        let file = std::fs::File::create(&path).map_err(|e| {
-            let shown = std::path::Path::new(&path).display();
-            io::Error::new(e.kind(), format!("cannot create {shown}: {e}"))
+    /// Flush and rename the working file, then hand it to `on_close`.
+    fn close_part(&mut self) -> io::Result<()> {
+        let Some(mut w) = self.current.take() else {
+            return Ok(());
+        };
+        w.flush().map_err(|e| self.error("write to", e))?;
+        drop(w);
+        let dest = self
+            .work
+            .with_file_name(chunk_name(&self.first, &self.last));
+        std::fs::rename(&self.work, &dest).map_err(|e| {
+            let (from, to) = (self.work.display(), dest.display());
+            io::Error::new(e.kind(), format!("cannot rename {from} to {to}: {e}"))
         })?;
+        match self.on_close.as_mut() {
+            Some(f) => f(&dest),
+            None => Ok(()),
+        }
+    }
+
+    fn open_part(&mut self, first: &str) -> io::Result<()> {
+        let file = std::fs::File::create(&self.work).map_err(|e| self.error("create", e))?;
         self.current = Some(io::BufWriter::new(file));
-        self.path = std::path::Path::new(&path).display().to_string();
+        self.first = first.to_string();
         self.lines = 0;
         self.bytes = 0;
         Ok(())
     }
 }
 
-impl LineSink for SplitSink {
+/// The name crunch gives a finished `-o START` part: its first and last
+/// lines joined by `-`, with `.txt`. A `/` in a line would make a path, so
+/// it is written as `%2F`.
+pub fn chunk_name(first: &str, last: &str) -> String {
+    format!("{first}-{last}.txt").replace('/', "%2F")
+}
+
+impl LineSink for ChunkSink {
     fn write_line(&mut self, line: &str) -> io::Result<()> {
         let len = line.len() as u64 + 1;
-        if self.rollover_needed(len) {
-            self.open_next()?;
+        if self.current.is_some() && self.rollover_needed(len) {
+            self.close_part()?;
+        }
+        if self.current.is_none() {
+            self.open_part(line)?;
         }
         let w = self.current.as_mut().expect("writer open");
-        write_whole_line(w, &mut self.scratch, line).map_err(|e| self.write_error(e))?;
+        let result = write_whole_line(w, &mut self.scratch, line);
+        result.map_err(|e| self.error("write to", e))?;
+        self.last.clear();
+        self.last.push_str(line);
         self.lines += 1;
         self.bytes += len;
         Ok(())
     }
 
     fn finish(&mut self) -> io::Result<()> {
+        self.close_part()
+    }
+
+    fn suspend(&mut self) -> io::Result<()> {
         match self.current.as_mut() {
-            Some(w) => w.flush().map_err(|e| self.write_error(e)),
+            Some(w) => w.flush().map_err(|e| self.error("write to", e)),
             None => Ok(()),
         }
     }
 }
 
-/// The most files a split can produce for a job of `lines` lines and `bytes`
-/// bytes whose longest line (with its newline) is `longest` bytes.
-pub fn max_split_files(
-    lines: u128,
-    bytes: u128,
-    longest: u128,
-    max_lines: Option<u64>,
-    max_bytes: Option<u64>,
-) -> u128 {
-    // A file is closed after max_lines lines, or when the next line would
-    // take it past max_bytes, by then holding more than max_bytes - longest.
-    let by_lines = max_lines.map(|m| lines / u128::from(m));
-    let by_bytes = max_bytes.map(|m| bytes / (u128::from(m) + 1).saturating_sub(longest).max(1));
-    let closed = by_lines.unwrap_or(0).saturating_add(by_bytes.unwrap_or(0));
-    closed.saturating_add(1).min(lines)
+/// The compressors crunch's `-z` runs on each finished output file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
+    Gzip,
+    Bzip2,
+    Lzma,
+    SevenZip,
+}
+
+/// Compress `path` with the external program for `how`, run in the file's
+/// own directory. gzip, bzip2 and lzma (xz) replace the file with `.gz`,
+/// `.bz2` or `.lzma`; 7z writes `.7z` next to it and keeps the file, as with
+/// crunch.
+pub fn compress(path: &std::path::Path, how: Compression) -> io::Result<()> {
+    use std::process::{Command, Stdio};
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => std::path::Path::new("."),
+    };
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    let mut cmd;
+    match how {
+        Compression::Gzip => {
+            cmd = Command::new("gzip");
+            cmd.args(["-f", "--"]).arg(name);
+        }
+        Compression::Bzip2 => {
+            cmd = Command::new("bzip2");
+            cmd.args(["-f", "--"]).arg(name);
+        }
+        Compression::Lzma => {
+            cmd = Command::new("xz");
+            cmd.args(["--format=lzma", "-f", "--"]).arg(name);
+        }
+        Compression::SevenZip => {
+            let mut archive = name.to_os_string();
+            archive.push(".7z");
+            // 7z would add to an existing archive rather than replace it.
+            match std::fs::remove_file(dir.join(&archive)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            cmd = Command::new("7z");
+            cmd.args(["a", "-y", "-bd", "--"]).arg(archive).arg(name);
+        }
+    }
+    let program = cmd.get_program().to_string_lossy().into_owned();
+    let shown = path.display();
+    let out = cmd
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| {
+            let msg = format!("cannot run {program} to compress {shown}: {e}");
+            io::Error::new(e.kind(), msg)
+        })?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    Err(io::Error::other(format!(
+        "{program} could not compress {shown} ({}): {}",
+        out.status,
+        err.trim()
+    )))
 }
 
 /// Parse a size like `5mb`, `100kib`, `2gb` or a plain byte count into bytes.
@@ -242,50 +351,123 @@ pub fn unique_chars(s: &str) -> Vec<char> {
     out
 }
 
-/// Build the set of characters for one pattern placeholder.
-fn class_for(c: char, lower: &[char]) -> Option<Vec<char>> {
-    match c {
-        '@' => Some(lower.to_vec()),
-        ',' => Some(UPPER.chars().collect()),
-        '%' => Some(DIGITS.chars().collect()),
-        '^' => Some(SYMBOLS.chars().collect()),
-        _ => None,
+/// The placeholders of a `-t` pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// `@`
+    Lower,
+    /// `,`
+    Upper,
+    /// `%`
+    Digit,
+    /// `^`
+    Symbol,
+}
+
+impl Class {
+    /// The class a pattern character stands for, if it is a placeholder.
+    pub fn of(c: char) -> Option<Class> {
+        match c {
+            '@' => Some(Class::Lower),
+            ',' => Some(Class::Upper),
+            '%' => Some(Class::Digit),
+            '^' => Some(Class::Symbol),
+            _ => None,
+        }
+    }
+
+    /// The order crunch takes charsets in: `@`, `,`, `%`, `^`.
+    pub fn index(self) -> usize {
+        self as usize
     }
 }
 
-/// Turn a `-t` pattern into per-position character sets. A literal character
-/// becomes a single-element set.
+/// The characters each placeholder stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Charsets(pub [Vec<char>; 4]);
+
+impl Default for Charsets {
+    fn default() -> Self {
+        Charsets([LOWER, UPPER, DIGITS, SYMBOLS].map(|s| s.chars().collect()))
+    }
+}
+
+impl Charsets {
+    pub fn get(&self, class: Class) -> &[char] {
+        &self.0[class.index()]
+    }
+}
+
+/// The class of each position of a `-t` pattern, `None` for a literal. A
+/// placeholder is literal where `literal` (crunch's `-l`) has the same
+/// character at the same position.
+pub fn pattern_classes(pattern: &str, literal: Option<&str>) -> Vec<Option<Class>> {
+    let mut lit = literal.map(str::chars);
+    pattern
+        .chars()
+        .map(|c| {
+            let same = lit.as_mut().and_then(Iterator::next) == Some(c);
+            Class::of(c).filter(|_| !same)
+        })
+        .collect()
+}
+
+/// Turn a `-t` pattern into per-position character sets. A literal becomes a
+/// single-element set.
+pub fn pattern_positions_in(
+    pattern: &str,
+    literal: Option<&str>,
+    sets: &Charsets,
+) -> Vec<Vec<char>> {
+    pattern
+        .chars()
+        .zip(pattern_classes(pattern, literal))
+        .map(|(c, class)| class.map_or_else(|| vec![c], |k| sets.get(k).to_vec()))
+        .collect()
+}
+
+/// [`pattern_positions_in`] with the default charsets.
 pub fn pattern_positions(pattern: &str) -> Vec<Vec<char>> {
-    pattern_positions_with(pattern, &LOWER.chars().collect::<Vec<_>>())
+    pattern_positions_in(pattern, None, &Charsets::default())
 }
 
 /// Like [`pattern_positions`], with `@` standing for `lower` instead of a-z.
 pub fn pattern_positions_with(pattern: &str, lower: &[char]) -> Vec<Vec<char>> {
-    pattern
-        .chars()
-        .map(|c| class_for(c, lower).unwrap_or_else(|| vec![c]))
-        .collect()
+    let mut sets = Charsets::default();
+    sets.0[0] = lower.to_vec();
+    pattern_positions_in(pattern, None, &sets)
 }
 
-/// True when `s` has no run of identical characters longer than `max`.
-fn dupes_ok(s: &str, max: Option<usize>) -> bool {
-    let Some(max) = max else {
-        return true;
-    };
+/// True when every run of identical characters in `s` is within its limit.
+/// `limit(p)` is the limit at position `p` (`None` for no limit); a run may
+/// be no longer than the smallest limit of the positions it covers, so a run
+/// that crosses an unlimited position (a literal in a pattern, say) is still
+/// held to the limits of the others.
+fn runs_ok(s: &str, limit: impl Fn(usize) -> Option<usize>) -> bool {
     let mut run = 0usize;
+    let mut least = usize::MAX;
     let mut prev = None;
-    for ch in s.chars() {
+    for (p, ch) in s.chars().enumerate() {
+        let l = limit(p).unwrap_or(usize::MAX);
         if Some(ch) == prev {
             run += 1;
-            if run > max {
-                return false;
-            }
+            least = least.min(l);
         } else {
             run = 1;
+            least = l;
             prev = Some(ch);
+        }
+        if run > least {
+            return false;
         }
     }
     true
+}
+
+/// The limit at position `p` of a per-position list; missing entries have
+/// none.
+fn limit_at(limits: &[Option<usize>], p: usize) -> Option<usize> {
+    limits.get(p).copied().flatten()
 }
 
 /// Advance an odometer of indices over a set of the given size. Returns false
@@ -305,13 +487,13 @@ fn invalid(msg: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
 
-fn start_indices(start: &str, set: &[char]) -> io::Result<Vec<usize>> {
-    start
-        .chars()
+/// `s` as charset indices; `what` names it in errors ("start", "end").
+pub fn charset_indices(s: &str, set: &[char], what: &str) -> io::Result<Vec<usize>> {
+    s.chars()
         .map(|c| {
             set.iter()
                 .position(|&x| x == c)
-                .ok_or_else(|| invalid(format!("start character {c:?} is not in the charset")))
+                .ok_or_else(|| invalid(format!("{what} character {c:?} is not in the charset")))
         })
         .collect()
 }
@@ -336,8 +518,8 @@ pub fn brute_start(
     let Some(s) = start else {
         return Ok(None);
     };
-    let idx = start_indices(s, set)?;
-    if idx.len() < min.max(1) || idx.len() > max {
+    let idx = charset_indices(s, set, "start")?;
+    if idx.len() < min || idx.len() > max {
         return Err(invalid(format!(
             "start string length {} is outside the length range {min}..={max}",
             idx.len()
@@ -359,9 +541,6 @@ pub fn generate_brute(
     let widest = set.iter().map(|c| c.len_utf8()).max().unwrap_or(1);
     let mut line = String::new();
     for len in min..=max {
-        if len == 0 {
-            continue;
-        }
         // A single character repeats len times: nothing longer can pass -d.
         if set.len() == 1 && max_dupes.is_some_and(|d| d < len) {
             break;
@@ -385,7 +564,7 @@ pub fn generate_brute(
             check_stop(sink)?;
             line.clear();
             line.extend(idx.iter().map(|&i| set[i]));
-            if dupes_ok(&line, max_dupes) {
+            if runs_ok(&line, |_| max_dupes) {
                 sink.write_line(&line)?;
             }
             if !increment(&mut idx, set.len()) {
@@ -405,13 +584,18 @@ pub fn pattern_start(
     if positions.iter().any(Vec::is_empty) {
         return Err(invalid("charset is empty".into()));
     }
-    let Some(s) = start else {
-        return Ok(None);
-    };
+    start
+        .map(|s| pattern_indices(positions, s, "start"))
+        .transpose()
+}
+
+/// `s` as indices into each pattern position's character set; `what` names
+/// it in errors ("start", "end").
+pub fn pattern_indices(positions: &[Vec<char>], s: &str, what: &str) -> io::Result<Vec<usize>> {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() != positions.len() {
         return Err(invalid(format!(
-            "start string length {} does not match the pattern length {}",
+            "{what} string length {} does not match the pattern length {}",
             chars.len(),
             positions.len()
         )));
@@ -422,21 +606,27 @@ pub fn pattern_start(
         .map(|(p, c)| {
             positions[p].iter().position(|x| x == c).ok_or_else(|| {
                 invalid(format!(
-                    "start character {c:?} does not match the pattern at position {}",
+                    "{what} character {c:?} does not match the pattern at position {}",
                     p + 1
                 ))
             })
         })
-        .collect::<io::Result<Vec<usize>>>()
-        .map(Some)
+        .collect()
+}
+
+/// True when every run of identical characters in `line` is within the
+/// per-position `limits` (see [`generate_pattern`]).
+pub fn within_limits(line: &str, limits: &[Option<usize>]) -> bool {
+    runs_ok(line, |p| limit_at(limits, p))
 }
 
 /// Generate every string matching a `-t` pattern, optionally beginning at
-/// `start`, which must itself match the pattern.
+/// `start`, which must itself match the pattern. `limits` holds the run limit
+/// of each position (see [`runs_ok`]); missing entries have none.
 pub fn generate_pattern(
     positions: &[Vec<char>],
     start: Option<&str>,
-    max_dupes: Option<usize>,
+    limits: &[Option<usize>],
     sink: &mut dyn LineSink,
 ) -> io::Result<()> {
     if positions.is_empty() {
@@ -450,7 +640,7 @@ pub fn generate_pattern(
             .enumerate()
             .map(|(p, &i)| positions[p][i])
             .collect();
-        if dupes_ok(&s, max_dupes) {
+        if runs_ok(&s, |p| limit_at(limits, p)) {
             sink.write_line(&s)?;
         }
         let mut carry = true;
@@ -469,39 +659,43 @@ pub fn generate_pattern(
     Ok(())
 }
 
-/// Generate all permutations of the given words, concatenated.
+/// Generate all permutations of the given words, concatenated, in crunch's
+/// order: the words sorted bytewise, then every ordering of their positions
+/// in lexicographic order. Equal words are not merged, so they give
+/// repeated lines, as in crunch.
 pub fn generate_permute(words: &[String], sink: &mut dyn LineSink) -> io::Result<()> {
     let n = words.len();
     if n == 0 {
         return Ok(());
     }
-    // Heap's algorithm, emitting each permutation as it is formed.
+    let mut sorted: Vec<&str> = words.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
     let mut a: Vec<usize> = (0..n).collect();
-    let mut c = vec![0usize; n];
-    emit_perm(&a, words, sink)?;
-    let mut i = 0;
-    while i < n {
-        if c[i] < i {
-            if i % 2 == 0 {
-                a.swap(0, i);
-            } else {
-                a.swap(c[i], i);
-            }
-            emit_perm(&a, words, sink)?;
-            c[i] += 1;
-            i = 0;
-        } else {
-            c[i] = 0;
-            i += 1;
+    let mut line = String::new();
+    loop {
+        check_stop(sink)?;
+        line.clear();
+        line.extend(a.iter().map(|&i| sorted[i]));
+        sink.write_line(&line)?;
+        if !next_permutation(&mut a) {
+            return Ok(());
         }
     }
-    Ok(())
 }
 
-fn emit_perm(a: &[usize], words: &[String], sink: &mut dyn LineSink) -> io::Result<()> {
-    check_stop(sink)?;
-    let s: String = a.iter().map(|&i| words[i].as_str()).collect();
-    sink.write_line(&s)
+/// Rearrange `a` into the next permutation in lexicographic order. Returns
+/// false once `a` is the last one.
+fn next_permutation(a: &mut [usize]) -> bool {
+    let Some(i) = a.windows(2).rposition(|w| w[0] < w[1]) else {
+        return false;
+    };
+    let j = a
+        .iter()
+        .rposition(|&x| x > a[i])
+        .expect("a[i + 1] is larger");
+    a.swap(i, j);
+    a[i + 1..].reverse();
+    true
 }
 
 /// Number of lines and total bytes a job would produce, after `-s` and `-d`.
@@ -558,30 +752,36 @@ impl Tally {
 }
 
 /// Lines and text bytes of every string over `positions` (one character set
-/// per position, odometer order) that comes at or after `start` and has no
-/// run of identical characters longer than `max_dupes`.
+/// per position, odometer order) that comes at or after `start` and whose
+/// runs of identical characters are within `limits` (see [`runs_ok`]).
 ///
-/// Works back from the last position, keeping for each "previous character
-/// and its run length" the tally of all valid endings, so the cost is
-/// positions x characters x run limit rather than the number of strings.
+/// Works back from the last position, keeping for each state of the run in
+/// progress (its character, its length and the smallest limit it has met)
+/// the tally of all valid endings, so the cost is positions x characters x
+/// run states rather than the number of strings.
 fn tally_positions(
     positions: &[&[char]],
     start: Option<&[usize]>,
-    max_dupes: Option<usize>,
+    limits: &[Option<usize>],
 ) -> Tally {
     let n = positions.len();
     if n == 0 {
         return Tally::default();
     }
-    // A limit at or above the length never filters anything; without one,
-    // runs need not be tracked at all.
-    let limited = max_dupes.is_some_and(|d| d < n);
-    let d = if limited {
-        max_dupes.unwrap_or(1).max(1)
-    } else {
-        1
-    };
-    let slot = |run: usize| if limited { run } else { 1 };
+    // A limit at or above the length never filters anything.
+    let limit = |p: usize| limit_at(limits, p).filter(|&l| l < n);
+    let mut least: Vec<usize> = (0..n).filter_map(limit).collect();
+    least.sort_unstable();
+    least.dedup();
+    // Run lengths are tracked up to one past the largest limit; longer runs
+    // only pass where there is no limit at all.
+    let cap = least.last().map_or(1, |&l| l + 1);
+    if (0..n).any(|p| limit(p).is_none()) {
+        least.push(usize::MAX);
+    }
+    let lim = |p: usize| limit(p).unwrap_or(usize::MAX);
+    let li = |l: usize| least.binary_search(&l).expect("known limit");
+
     let mut chars: Vec<char> = Vec::new();
     for set in positions {
         for &c in set.iter() {
@@ -593,11 +793,27 @@ fn tally_positions(
     chars.sort_unstable();
     let id = |c: char| chars.binary_search(&c).expect("known character");
 
-    // The start string's prefixes: last character, its run, the text bytes
-    // so far, and whether the prefix is still within the run limit.
+    // A run state: character, run length (up to `cap`), smallest limit.
+    type Run = (usize, usize, usize);
+    // The state after putting character `x` at `p`, or None if that breaks
+    // a limit.
+    let step = |prev: Option<Run>, x: usize, p: usize| -> Option<Run> {
+        match prev {
+            Some((c, r, l)) if c == x => {
+                let l = least[l].min(lim(p));
+                (r < l).then(|| (c, (r + 1).min(cap), li(l)))
+            }
+            _ => Some((x, 1, li(lim(p)))),
+        }
+    };
+    let states = least.len();
+    let key = |(c, r, l): Run| (c * cap + r - 1) * states + l;
+
+    // The start string's prefixes: the run state, the text bytes so far, and
+    // whether the prefix is still within the limits.
+    #[derive(Clone, Copy)]
     struct Prefix {
-        last: usize,
-        run: usize,
+        run: Option<Run>,
         bytes: u128,
         ok: bool,
     }
@@ -606,47 +822,45 @@ fn tally_positions(
         Some(si) => {
             let mut out = Vec::with_capacity(n + 1);
             let mut cur = Prefix {
-                last: usize::MAX,
-                run: 0,
+                run: None,
                 bytes: 0,
                 ok: true,
             };
             for (p, &i) in si.iter().enumerate() {
-                out.push(Prefix { ..cur });
-                let c = id(positions[p][i]);
-                cur.run = if c == cur.last { cur.run + 1 } else { 1 };
-                cur.last = c;
-                cur.bytes += positions[p][i].len_utf8() as u128;
-                cur.ok &= slot(cur.run) <= d;
+                out.push(cur);
+                let x = positions[p][i];
+                cur.run = step(cur.run, id(x), p);
+                cur.ok &= cur.run.is_some();
+                cur.bytes += x.len_utf8() as u128;
             }
             out.push(cur);
             out
         }
     };
 
-    // next[c * d + (r - 1)]: endings for positions p+1.. after character c
-    // with run r. Past the last position there is exactly one, empty, ending.
-    let width = chars.len() * d;
+    // next[key(run)]: endings for positions p+1.. after the run state `run`
+    // at p. Past the last position there is exactly one, empty, ending.
+    let width = chars.len() * cap * states;
     let mut next = vec![Tally { lines: 1, bytes: 0 }; width];
     let mut total = Tally::default();
     for p in (0..n).rev() {
-        // Endings starting at p when the previous character is not repeated.
-        let pick = |x: char, run: usize, next: &[Tally]| {
-            next[id(x) * d + run - 1].prefixed(x.len_utf8() as u128)
-        };
+        let pick =
+            |run: Run, x: char, next: &[Tally]| next[key(run)].prefixed(x.len_utf8() as u128);
+        // Endings starting at p when x starts a new run.
+        let new_run =
+            |x: char, next: &[Tally]| pick(step(None, id(x), p).expect("a new run"), x, next);
         let mut fresh = Tally::default();
         for &x in positions[p] {
-            fresh.add(pick(x, 1, &next));
+            fresh.add(new_run(x, &next));
         }
         if let Some(si) = start {
             // Strings that keep the start's first p characters and put a
             // later character at p.
-            let pre = &prefixes[p];
+            let pre = prefixes[p];
             if pre.ok {
                 for &x in &positions[p][si[p] + 1..] {
-                    let run = if id(x) == pre.last { pre.run + 1 } else { 1 };
-                    if slot(run) <= d {
-                        total.add(pick(x, slot(run), &next).prefixed(pre.bytes));
+                    if let Some(run) = step(pre.run, id(x), p) {
+                        total.add(pick(run, x, &next).prefixed(pre.bytes));
                     }
                 }
             }
@@ -656,16 +870,19 @@ fn tally_positions(
         if p == 0 {
             break;
         }
+        // After a character that p does not offer, every x starts a new run.
         let mut cur = vec![fresh; width];
-        // Without a limit every ending is allowed after any character.
-        for &x in positions[p].iter().filter(|_| limited) {
+        for &x in positions[p] {
             let c = id(x);
-            for r in 1..=d {
-                let mut t = fresh.sub(pick(x, 1, &next));
-                if r < d {
-                    t.add(pick(x, r + 1, &next));
+            let without = fresh.sub(new_run(x, &next));
+            for r in 1..=cap {
+                for l in 0..states {
+                    let mut t = without;
+                    if let Some(run) = step(Some((c, r, l)), c, p) {
+                        t.add(pick(run, x, &next));
+                    }
+                    cur[key((c, r, l))] = t;
                 }
-                cur[c * d + r - 1] = t;
             }
         }
         next = cur;
@@ -677,6 +894,33 @@ fn tally_positions(
             lines: 1,
             bytes: last.bytes,
         });
+    }
+    total
+}
+
+/// [`tally_positions`] from `start` up to and including `end`, which must
+/// not come before `start`.
+fn tally_between(
+    positions: &[&[char]],
+    start: Option<&[usize]>,
+    end: Option<&[usize]>,
+    limits: &[Option<usize>],
+) -> Tally {
+    let mut total = tally_positions(positions, start, limits);
+    if let Some(end) = end {
+        // Everything from `end` on, less `end` itself.
+        total = total.sub(tally_positions(positions, Some(end), limits));
+        let line: String = end
+            .iter()
+            .enumerate()
+            .map(|(p, &i)| positions[p][i])
+            .collect();
+        if runs_ok(&line, |p| limit_at(limits, p)) {
+            total.add(Tally {
+                lines: 1,
+                bytes: line.len() as u128,
+            });
+        }
     }
     total
 }
@@ -739,11 +983,14 @@ impl RunCounts {
 }
 
 /// Lines and bytes of a brute-force job; `start` is from [`brute_start`].
+/// `end`, the last line as charset indices, is `max` long and does not come
+/// before `start`.
 pub fn estimate_brute(
     set: &[char],
     min: usize,
     max: usize,
     start: Option<&[usize]>,
+    end: Option<&[usize]>,
     max_dupes: Option<usize>,
 ) -> Estimate {
     let b = set.len() as u128;
@@ -751,6 +998,10 @@ pub fn estimate_brute(
     let mut total = Tally::default();
     if b == 0 {
         return total.estimate();
+    }
+    // Length 0 is the empty line, when the start string does not skip it.
+    if min == 0 && start.is_none_or(<[usize]>::is_empty) {
+        total.add(Tally { lines: 1, bytes: 0 });
     }
     if b == 1 {
         // One string per length, up to the run limit. Summed directly, as
@@ -767,11 +1018,11 @@ pub fn estimate_brute(
         } else {
             n.saturating_mul((lo + hi) / 2)
         };
-        return Tally {
+        total.add(Tally {
             lines: n,
             bytes: sum_len.saturating_mul(set_bytes),
-        }
-        .estimate();
+        });
+        return total.estimate();
     }
     let mut runs = RunCounts::new(b);
     for len in min.max(1)..=max {
@@ -780,8 +1031,10 @@ pub fn estimate_brute(
             Some(si) if len == si.len() => Some(si),
             _ => None,
         };
-        if from.is_some() {
-            total.add(tally_positions(&vec![set; len], from, max_dupes));
+        let to = end.filter(|e| e.len() == len);
+        if from.is_some() || to.is_some() {
+            let limits = vec![max_dupes; len];
+            total.add(tally_between(&vec![set; len], from, to, &limits));
             continue;
         }
         if let Some(d) = max_dupes.filter(|&d| d < len) {
@@ -803,14 +1056,17 @@ pub fn estimate_brute(
     total.estimate()
 }
 
-/// Lines and bytes of a `-t` job; `start` is from [`pattern_start`].
+/// Lines and bytes of a `-t` job; `start` and `end` are from
+/// [`pattern_start`], and `end` does not come before `start`. `limits` is as
+/// for [`generate_pattern`].
 pub fn estimate_pattern(
     positions: &[Vec<char>],
     start: Option<&[usize]>,
-    max_dupes: Option<usize>,
+    end: Option<&[usize]>,
+    limits: &[Option<usize>],
 ) -> Estimate {
     let sets: Vec<&[char]> = positions.iter().map(Vec::as_slice).collect();
-    tally_positions(&sets, start, max_dupes).estimate()
+    tally_between(&sets, start, end, limits).estimate()
 }
 
 pub fn estimate_permute(words: &[String]) -> Estimate {
@@ -895,17 +1151,39 @@ mod tests {
     fn pattern_mixed() {
         let pos = pattern_positions("%@");
         let mut c = Collect(Vec::new());
-        generate_pattern(&pos, None, None, &mut c).unwrap();
+        generate_pattern(&pos, None, &[], &mut c).unwrap();
         assert_eq!(c.0.len(), 10 * 26);
         assert_eq!(c.0[0], "0a");
         assert_eq!(c.0.last().unwrap(), "9z");
     }
 
     #[test]
+    fn literal_mask_marks_matching_placeholders() {
+        use Class::*;
+        assert_eq!(
+            pattern_classes("a@%", None),
+            [None, Some(Lower), Some(Digit)]
+        );
+        assert_eq!(
+            pattern_classes("a@%", Some("a@a")),
+            [None, None, Some(Digit)]
+        );
+        assert_eq!(
+            pattern_classes("a@%", Some("a%a")),
+            [None, Some(Lower), Some(Digit)]
+        );
+        assert_eq!(pattern_classes(",^", Some(",^")), [None, None]);
+        // A shorter mask leaves the rest as placeholders.
+        assert_eq!(pattern_classes("@@", Some("@")), [None, Some(Lower)]);
+        let pos = pattern_positions_in("@x", Some("@x"), &Charsets::default());
+        assert_eq!(pos, [vec!['@'], vec!['x']]);
+    }
+
+    #[test]
     fn pattern_literals() {
         let pos = pattern_positions("pass%");
         let mut c = Collect(Vec::new());
-        generate_pattern(&pos, None, None, &mut c).unwrap();
+        generate_pattern(&pos, None, &[], &mut c).unwrap();
         assert_eq!(c.0.len(), 10);
         assert_eq!(c.0[0], "pass0");
         assert_eq!(c.0[9], "pass9");
@@ -916,10 +1194,31 @@ mod tests {
         let words = vec!["a".to_string(), "b".to_string(), "c".to_string()];
         let mut c = Collect(Vec::new());
         generate_permute(&words, &mut c).unwrap();
-        assert_eq!(c.0.len(), 6);
-        let mut sorted = c.0.clone();
-        sorted.sort();
-        assert_eq!(sorted, vec!["abc", "acb", "bac", "bca", "cab", "cba"]);
+        assert_eq!(c.0, vec!["abc", "acb", "bac", "bca", "cab", "cba"]);
+    }
+
+    #[test]
+    fn permute_sorts_by_bytes_and_keeps_repeats() {
+        // crunch's order: the items sorted bytewise, then every ordering of
+        // their positions in turn, so equal items give repeated lines.
+        let words: Vec<String> = ["dog", "Cat", "bird"].map(String::from).to_vec();
+        let mut c = Collect(Vec::new());
+        generate_permute(&words, &mut c).unwrap();
+        assert_eq!(
+            c.0,
+            [
+                "Catbirddog",
+                "Catdogbird",
+                "birdCatdog",
+                "birddogCat",
+                "dogCatbird",
+                "dogbirdCat"
+            ]
+        );
+        let chars: Vec<String> = ["a", "a", "b"].map(String::from).to_vec();
+        let mut c = Collect(Vec::new());
+        generate_permute(&chars, &mut c).unwrap();
+        assert_eq!(c.0, ["aab", "aba", "aab", "aba", "baa", "baa"]);
     }
 
     #[test]
@@ -941,7 +1240,7 @@ mod tests {
 
     #[test]
     fn estimate_brute_counts() {
-        let e = estimate_brute(&['a', 'b'], 1, 2, None, None);
+        let e = estimate_brute(&['a', 'b'], 1, 2, None, None, None);
         assert_eq!(e.lines, 2 + 4);
         assert_eq!(e.bytes, 2 * 2 + 4 * 3);
     }
@@ -952,15 +1251,15 @@ mod tests {
         let mut c = Collect(Vec::new());
         generate_brute(&set, 1, 3, None, None, &mut c).unwrap();
         let real: usize = c.0.iter().map(|l| l.len() + 1).sum();
-        let e = estimate_brute(&set, 1, 3, None, None);
+        let e = estimate_brute(&set, 1, 3, None, None, None);
         assert_eq!(e.lines, c.0.len() as u128);
         assert_eq!(e.bytes, real as u128);
 
         let pos = pattern_positions("é%ü");
         let mut c = Collect(Vec::new());
-        generate_pattern(&pos, None, None, &mut c).unwrap();
+        generate_pattern(&pos, None, &[], &mut c).unwrap();
         let real: usize = c.0.iter().map(|l| l.len() + 1).sum();
-        assert_eq!(estimate_pattern(&pos, None, None).bytes, real as u128);
+        assert_eq!(estimate_pattern(&pos, None, None, &[]).bytes, real as u128);
     }
 
     fn tally_of(lines: &[String]) -> Estimate {
@@ -976,7 +1275,7 @@ mod tests {
     fn estimate_matches_output_with_start_and_dupes() {
         for set in ["a", "ab", "aé€"] {
             let set: Vec<char> = set.chars().collect();
-            for (min, max) in [(1, 1), (1, 3), (2, 4), (3, 3)] {
+            for (min, max) in [(0, 2), (1, 1), (1, 3), (2, 4), (3, 3)] {
                 let mut starts: Vec<Option<String>> = vec![None];
                 let mut all = Collect(Vec::new());
                 generate_brute(&set, min, max, None, None, &mut all).unwrap();
@@ -986,7 +1285,7 @@ mod tests {
                         let mut c = Collect(Vec::new());
                         generate_brute(&set, min, max, start.as_deref(), dupes, &mut c).unwrap();
                         let si = super::brute_start(&set, min, max, start.as_deref()).unwrap();
-                        let e = estimate_brute(&set, min, max, si.as_deref(), dupes);
+                        let e = estimate_brute(&set, min, max, si.as_deref(), None, dupes);
                         assert_eq!(e, tally_of(&c.0), "{set:?} {min} {max} {start:?} {dupes:?}");
                     }
                 }
@@ -995,17 +1294,104 @@ mod tests {
         for pattern in ["a@a", "@a@", "aa,", "é%é", "x"] {
             let pos = pattern_positions_with(pattern, &['a', 'b', 'é']);
             let mut all = Collect(Vec::new());
-            generate_pattern(&pos, None, None, &mut all).unwrap();
+            generate_pattern(&pos, None, &[], &mut all).unwrap();
             let mut starts: Vec<Option<String>> = vec![None];
             starts.extend(all.0.into_iter().map(Some));
             for start in &starts {
                 for dupes in [None, Some(1), Some(2)] {
                     let mut c = Collect(Vec::new());
-                    generate_pattern(&pos, start.as_deref(), dupes, &mut c).unwrap();
+                    let limits = vec![dupes; pos.len()];
+                    generate_pattern(&pos, start.as_deref(), &limits, &mut c).unwrap();
                     let si = pattern_start(&pos, start.as_deref()).unwrap();
-                    let e = estimate_pattern(&pos, si.as_deref(), dupes);
+                    let e = estimate_pattern(&pos, si.as_deref(), None, &limits);
                     assert_eq!(e, tally_of(&c.0), "{pattern} {start:?} {dupes:?}");
                 }
+            }
+        }
+    }
+
+    /// Every maximal run of equal characters is no longer than the smallest
+    /// limit among the positions it covers. Written out separately from
+    /// [`runs_ok`], which checks the same thing one character at a time.
+    fn runs_within_limits(line: &str, limits: &[Option<usize>]) -> bool {
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let mut j = i;
+            while j + 1 < chars.len() && chars[j + 1] == chars[i] {
+                j += 1;
+            }
+            let least = (i..=j).filter_map(|p| limit_at(limits, p)).min();
+            if least.is_some_and(|l| j - i + 1 > l) {
+                return false;
+            }
+            i = j + 1;
+        }
+        true
+    }
+
+    /// Per-position limits, start and end strings over small patterns: the
+    /// lines generated and the estimate both match a plain filter over all
+    /// lines.
+    #[test]
+    fn per_position_limits_with_start_and_end() {
+        let choices = [None, Some(1), Some(2)];
+        for pattern in ["@@@", "@a@", "a@@a", "@%@", "@@"] {
+            let pos = pattern_positions_with(pattern, &['a', 'b']);
+            let n = pos.len();
+            let mut all = Collect(Vec::new());
+            generate_pattern(&pos, None, &[], &mut all).unwrap();
+            for code in 0..3usize.pow(n as u32) {
+                let limits: Vec<Option<usize>> = (0..n)
+                    .map(|p| choices[code / 3usize.pow(p as u32) % 3])
+                    .collect();
+                let kept: Vec<&String> = all
+                    .0
+                    .iter()
+                    .filter(|l| runs_within_limits(l, &limits))
+                    .collect();
+                let mut c = Collect(Vec::new());
+                generate_pattern(&pos, None, &limits, &mut c).unwrap();
+                assert_eq!(c.0.iter().collect::<Vec<_>>(), kept, "{pattern} {limits:?}");
+                for (s, start) in all.0.iter().enumerate() {
+                    for end in &all.0[s..] {
+                        let want: Vec<String> = all.0[s..]
+                            .iter()
+                            .take_while(|l| l <= &end)
+                            .filter(|l| runs_within_limits(l, &limits))
+                            .cloned()
+                            .collect();
+                        let si = pattern_start(&pos, Some(start)).unwrap();
+                        let ei = pattern_start(&pos, Some(end)).unwrap();
+                        let e = estimate_pattern(&pos, si.as_deref(), ei.as_deref(), &limits);
+                        assert_eq!(e, tally_of(&want), "{pattern} {limits:?} {start} {end}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn brute_estimate_with_an_end_string() {
+        let set = ['a', 'b', 'c'];
+        let mut all = Collect(Vec::new());
+        generate_brute(&set, 1, 3, None, None, &mut all).unwrap();
+        for dupes in [None, Some(1), Some(2)] {
+            for end in all.0.iter().filter(|l| l.len() == 3) {
+                let want: Vec<String> = all
+                    .0
+                    .iter()
+                    .take_while(|l| l.len() < 3 || l <= &end)
+                    .filter(|l| runs_ok(l, |_| dupes))
+                    .cloned()
+                    .collect();
+                let ei = super::brute_start(&set, 1, 3, Some(end)).unwrap();
+                let e = estimate_brute(&set, 1, 3, None, ei.as_deref(), dupes);
+                assert_eq!(e, tally_of(&want), "{end} {dupes:?}");
+                // From a shorter start string.
+                let from: Vec<String> = want.iter().skip_while(|l| *l != "ab").cloned().collect();
+                let e = estimate_brute(&set, 1, 3, Some(&[0, 1]), ei.as_deref(), dupes);
+                assert_eq!(e, tally_of(&from), "ab {end} {dupes:?}");
             }
         }
     }
@@ -1013,39 +1399,53 @@ mod tests {
     #[test]
     fn estimate_with_dupes_scales_to_long_lengths() {
         // Only abab... and baba... survive a limit of 1.
-        let e = estimate_brute(&['a', 'b'], 1, 100_000, None, Some(1));
+        let e = estimate_brute(&['a', 'b'], 1, 100_000, None, None, Some(1));
         assert_eq!(e.lines, 200_000);
-        let e = estimate_brute(&['a', 'b'], 1, 100_000, Some(&[1, 0]), Some(1));
+        let e = estimate_brute(&['a', 'b'], 1, 100_000, Some(&[1, 0]), None, Some(1));
         assert_eq!(e.lines, 1 + 2 * 99_998);
     }
 
     #[test]
     fn symbols_placeholder() {
         let pos = pattern_positions("^");
-        assert_eq!(pos[0].len(), SYMBOLS.len());
-        assert_eq!(pos[0].first(), Some(&'!'));
-        assert_eq!(pos[0].last(), Some(&'~'));
-        assert_eq!(estimate_pattern(&pos, None, None).lines, 32);
+        // crunch's own set and order, ending in a space.
+        let all: String = pos[0].iter().collect();
+        assert_eq!(all, "!@#$%^&*()-_+=~`[]{}|\\:;\"'<>,.?/ ");
+        assert_eq!(estimate_pattern(&pos, None, None, &[]).lines, 33);
     }
 
     #[test]
-    fn brute_zero_min_is_the_same_as_one() {
-        assert_eq!(run_brute("ab", 0, 2), run_brute("ab", 1, 2));
+    fn brute_zero_min_starts_with_an_empty_line() {
+        // As in crunch, length 0 is the empty string.
+        assert_eq!(run_brute("ab", 0, 1), ["", "a", "b"]);
         assert_eq!(
-            estimate_brute(&['a', 'b'], 0, 2, None, None),
-            estimate_brute(&['a', 'b'], 1, 2, None, None)
+            estimate_brute(&['a', 'b'], 0, 1, None, None, None),
+            Estimate { lines: 3, bytes: 5 }
         );
+        assert_eq!(
+            estimate_brute(&['a'], 0, 3, None, None, Some(2)),
+            Estimate { lines: 3, bytes: 6 }
+        );
+        // An empty start string is the first line of such a run.
+        let mut c = Collect(Vec::new());
+        generate_brute(&['a', 'b'], 0, 1, Some(""), None, &mut c).unwrap();
+        assert_eq!(c.0, ["", "a", "b"]);
+        assert_eq!(
+            estimate_brute(&['a', 'b'], 0, 1, Some(&[]), None, None),
+            Estimate { lines: 3, bytes: 5 }
+        );
+        assert!(generate_brute(&['a', 'b'], 1, 1, Some(""), None, &mut c).is_err());
     }
 
     #[test]
     fn empty_inputs_produce_nothing() {
         let mut c = Collect(Vec::new());
-        generate_pattern(&[], None, None, &mut c).unwrap();
+        generate_pattern(&[], None, &[], &mut c).unwrap();
         generate_permute(&[], &mut c).unwrap();
         assert!(c.0.is_empty());
         let none = Estimate { lines: 0, bytes: 0 };
-        assert_eq!(estimate_pattern(&[], None, None), none);
-        assert_eq!(estimate_brute(&[], 1, 3, None, Some(1)), none);
+        assert_eq!(estimate_pattern(&[], None, None, &[]), none);
+        assert_eq!(estimate_brute(&[], 1, 3, None, None, Some(1)), none);
         assert!(generate_brute(&[], 1, 1, None, None, &mut c).is_err());
         assert!(pattern_start(&[vec![]], None).is_err());
     }
@@ -1067,37 +1467,143 @@ mod tests {
         let words = vec!["a".to_string(), "b".to_string()];
         for ok in [0, 1] {
             let pos = pattern_positions("%");
-            assert!(generate_pattern(&pos, None, None, &mut FailAfter(ok)).is_err());
+            assert!(generate_pattern(&pos, None, &[], &mut FailAfter(ok)).is_err());
             assert!(generate_permute(&words, &mut FailAfter(ok)).is_err());
             assert!(generate_brute(&['a', 'b'], 1, 1, None, None, &mut FailAfter(ok)).is_err());
         }
         let pos = pattern_positions("%");
         let mut c = Collect(Vec::new());
-        assert!(generate_pattern(&pos, Some("x"), None, &mut c).is_err());
+        assert!(generate_pattern(&pos, Some("x"), &[], &mut c).is_err());
         assert!(c.0.is_empty());
+    }
+
+    /// A fresh, empty directory for one unit test.
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("crunch-rs-unit-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn suspended_parts_stay_in_start_and_resume() {
+        let dir = scratch_dir("suspend");
+        let work = dir.join("START");
+        let mut sink = ChunkSink::new(&work, Some(3), None);
+        for l in ["a", "b", "c", "d"] {
+            sink.write_line(l).unwrap();
+        }
+        // Stopped early: the full part is renamed, the rest stays in START.
+        sink.suspend().unwrap();
+        drop(sink);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a-c.txt")).unwrap(),
+            "a\nb\nc\n"
+        );
+        assert_eq!(std::fs::read_to_string(&work).unwrap(), "d\n");
+        let file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&work)
+            .unwrap();
+        let mut sink =
+            ChunkSink::new(&work, Some(3), None).resume(file, "d".into(), "d".into(), 1, 2);
+        for l in ["e", "f", "g"] {
+            sink.write_line(l).unwrap();
+        }
+        sink.finish().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("d-f.txt")).unwrap(),
+            "d\ne\nf\n"
+        );
+        assert_eq!(std::fs::read_to_string(dir.join("g-g.txt")).unwrap(), "g\n");
+        assert!(!work.exists());
+        // Nothing written: nothing to flush or rename.
+        let mut sink = ChunkSink::new(&work, None, None);
+        sink.suspend().unwrap();
+        sink.finish().unwrap();
+        assert!(!work.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn part_errors_name_the_file() {
+        let dir = scratch_dir("part-errors");
+        // The working file cannot be created.
+        let missing = dir.join("no-such-dir").join("START");
+        let err = ChunkSink::new(&missing, None, None)
+            .write_line("a")
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .starts_with(&format!("cannot create {}", missing.display())),
+            "{err}"
+        );
+        // The finished part cannot take its name: a directory is in the way.
+        let work = dir.join("START");
+        std::fs::create_dir_all(dir.join("a-a.txt").join("x")).unwrap();
+        let mut sink = ChunkSink::new(&work, None, None);
+        sink.write_line("a").unwrap();
+        let err = sink.finish().unwrap_err();
+        assert!(err.to_string().starts_with("cannot rename "), "{err}");
+        assert_eq!(std::fs::read_to_string(&work).unwrap(), "a\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn split_sink_reports_write_errors() {
-        let base = std::env::temp_dir().join(format!("crunch-rs-unit-{}-full", std::process::id()));
-        let base = base.to_str().unwrap().to_string();
-        let first = format!("{base}.001");
-        std::os::unix::fs::symlink("/dev/full", &first).unwrap();
-        // The buffered line only fails when the first file is closed, either
-        // on rollover or at the end.
-        let mut sink = SplitSink::new(&base, Some(1), None);
-        sink.write_line("a").unwrap();
-        let err = sink.write_line("b").unwrap_err();
-        let _ = std::fs::remove_file(format!("{base}.002"));
+    fn part_write_errors_name_the_file() {
+        let dir = scratch_dir("part-full");
+        let work = dir.join("START");
+        std::os::unix::fs::symlink("/dev/full", &work).unwrap();
+        // A line longer than the buffer is written, and fails, at once.
+        let err = ChunkSink::new(&work, None, None)
+            .write_line(&"x".repeat(1 << 16))
+            .unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::StorageFull);
-        let mut sink = SplitSink::new(&base, Some(5), None);
+        assert!(
+            err.to_string()
+                .starts_with(&format!("cannot write to {}", work.display()))
+        );
+        // A short one fails when the part is flushed.
+        let mut sink = ChunkSink::new(&work, None, None);
         sink.write_line("a").unwrap();
-        assert!(sink.finish().is_err());
-        // A line bigger than the buffer fails on the write itself.
-        let mut sink = SplitSink::new(&base, None, Some(1 << 20));
-        assert!(sink.write_line(&"x".repeat(1 << 16)).is_err());
-        std::fs::remove_file(&first).unwrap();
+        assert!(sink.suspend().is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_compression_is_an_error() {
+        let has_gzip = std::process::Command::new("gzip")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !has_gzip {
+            return;
+        }
+        let dir = scratch_dir("gzip-fails");
+        let err = compress(&dir.join("missing.txt"), Compression::Gzip).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.starts_with("gzip could not compress "), "{msg}");
+        assert!(msg.contains("missing.txt"), "{msg}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn suspend_defaults_to_finish() {
+        struct Finished(bool);
+        impl LineSink for Finished {
+            fn write_line(&mut self, _line: &str) -> io::Result<()> {
+                Ok(())
+            }
+            fn finish(&mut self) -> io::Result<()> {
+                self.0 = true;
+                Ok(())
+            }
+        }
+        let mut sink = Finished(false);
+        sink.suspend().unwrap();
+        assert!(sink.0);
     }
 
     #[test]
@@ -1206,8 +1712,8 @@ mod tests {
                 &|s| generate_brute(&['a', 'b'], 1, 3, None, None, s),
                 &["a", "b"],
             ),
-            (&|s| generate_pattern(&pos, None, None, s), &["00", "01"]),
-            (&|s| generate_permute(&words, s), &["abc", "bac"]),
+            (&|s| generate_pattern(&pos, None, &[], s), &["00", "01"]),
+            (&|s| generate_permute(&words, s), &["abc", "acb"]),
         ];
         for (run, want) in runs {
             let mut sink = StopAfter(Vec::new(), 2);
@@ -1249,25 +1755,9 @@ mod tests {
     }
 
     #[test]
-    fn split_file_bounds() {
-        // Upper bounds for 10 lines of 3 bytes split by 4 lines and/or 9
-        // bytes (the real counts are 3, 4 and 4).
-        assert_eq!(max_split_files(10, 30, 3, Some(4), None), 3);
-        assert_eq!(max_split_files(10, 30, 3, None, Some(9)), 5);
-        assert_eq!(max_split_files(10, 30, 3, Some(4), Some(9)), 7);
-        // Lines longer than the size limit: one line per file at most.
-        assert_eq!(max_split_files(10, 30, 3, None, Some(1)), 10);
-        assert_eq!(max_split_files(0, 0, 1, Some(1), None), 0);
-        assert_eq!(
-            max_split_files(u128::MAX, u128::MAX, 2, Some(1), Some(1)),
-            u128::MAX
-        );
-    }
-
-    #[test]
     fn estimate_saturates_instead_of_overflowing() {
         let set: Vec<char> = LOWER.chars().collect();
-        let e = estimate_brute(&set, 1, 60, None, Some(2));
+        let e = estimate_brute(&set, 1, 60, None, None, Some(2));
         assert_eq!(
             e,
             Estimate {
@@ -1275,11 +1765,11 @@ mod tests {
                 bytes: u128::MAX
             }
         );
-        let e = estimate_brute(&set, 60, 60, Some(&[25; 60]), Some(60));
+        let e = estimate_brute(&set, 60, 60, Some(&[25; 60]), None, Some(60));
         assert_eq!(e.lines, 1);
         // The run-limited count from a start string saturates too.
         let start: Vec<usize> = (0..60).map(|i| i % 2).collect();
-        let e = estimate_brute(&set, 60, 60, Some(&start), Some(2));
+        let e = estimate_brute(&set, 60, 60, Some(&start), None, Some(2));
         assert_eq!(
             e,
             Estimate {
@@ -1293,7 +1783,7 @@ mod tests {
 
     #[test]
     fn estimate_pattern_counts() {
-        let e = estimate_pattern(&pattern_positions("%@"), None, None);
+        let e = estimate_pattern(&pattern_positions("%@"), None, None, &[]);
         assert_eq!(e.lines, 260);
     }
 
