@@ -1156,6 +1156,34 @@ mod tests {
         assert_eq!(all.iter().filter(|&&b| b == b'\n').count(), 4);
     }
 
+    /// A writer that is always out of space.
+    struct Full;
+    impl Write for Full {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        }
+    }
+
+    #[test]
+    fn single_sink_reports_write_errors() {
+        // Short lines fail once the buffer has to be emptied; a line longer
+        // than the buffer fails straight away.
+        let mut sink = SingleSink::with_capacity(4, Full);
+        sink.write_line("ab").unwrap();
+        let err = sink.write_line("cd").unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::StorageFull);
+        let mut sink = SingleSink::with_capacity(4, Full);
+        assert!(sink.write_line("abcdef").is_err());
+        let mut sink = SingleSink::with_capacity(4, Full);
+        sink.write_line("a").unwrap();
+        assert!(sink.finish().is_err());
+        // Nothing buffered: the destination's own flush error still counts.
+        assert!(SingleSink::with_capacity(4, Full).finish().is_err());
+    }
+
     /// Asks to stop once it holds `limit` lines.
     struct StopAfter(Vec<String>, usize);
     impl LineSink for StopAfter {
