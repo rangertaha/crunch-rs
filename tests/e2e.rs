@@ -764,3 +764,32 @@ fn signal_ends_a_run_blocked_on_a_stalled_reader() {
     };
     assert_eq!(status.signal(), Some(15));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_signal_ignored_on_entry_stays_ignored() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{Command as StdCommand, Stdio};
+    use std::time::Duration;
+    let out = tmp("ignored-int.txt");
+    // As for `cmd &` in a script: SIGINT is ignored before the program starts.
+    let mut child = StdCommand::new("sh")
+        .arg("-c")
+        .arg("trap '' INT; exec \"$0\" 1 60 ab -d 1 -o \"$1\"")
+        .arg(assert_cmd::cargo::cargo_bin("crunch-rs"))
+        .arg(&out)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = child.id().to_string();
+    let send = |sig: &str| StdCommand::new("kill").args([sig, &pid]).status().unwrap();
+    assert!(send("-INT").success());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "SIGINT ended the run");
+    assert!(send("-TERM").success());
+    assert_eq!(child.wait().unwrap().signal(), Some(15));
+    let text = fs::read_to_string(&out).unwrap();
+    assert!(text.starts_with("a\nb\nab\nba\n") && text.ends_with('\n'));
+    fs::remove_file(&out).unwrap();
+}
