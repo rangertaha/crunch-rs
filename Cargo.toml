@@ -17,7 +17,7 @@ exclude = ["docs/", "scripts/", ".github/"]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 clap_complete = "4"
-clap_mangen = "0.2"
+clap_mangen = "0.3"
 signal-hook = { version = "0.4", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
