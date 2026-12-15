@@ -29,13 +29,14 @@ Generates wordlists from a character set and a length range, from a pattern, or 
 
 ## Installation
 
-Download the `.deb`, `.rpm` or static tarball for your platform from the
-[Releases](https://github.com/rangertaha/crunch-rs/releases) page:
+Download the `.deb`, `.rpm` or tarball for x86_64 or aarch64 from the
+[Releases](https://github.com/rangertaha/crunch-rs/releases) page. All of them
+hold a static binary, so they install on any distribution release.
 
 ```bash
-sudo dpkg -i crunch-rs_0.1.0-1_amd64.deb
+sudo dpkg -i crunch-rs_0.1.0-1_amd64.deb      # or _arm64.deb
 # or
-sudo rpm -i crunch-rs-0.1.0-1.x86_64.rpm
+sudo rpm -i crunch-rs-0.1.0-1.x86_64.rpm      # or .aarch64.rpm
 ```
 
 From crates.io:

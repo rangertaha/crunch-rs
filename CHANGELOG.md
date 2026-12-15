@@ -29,8 +29,9 @@ All notable changes to this project are kept here. The format follows
   hint to use -p.
 - Line count and size estimate with --count.
 - Streaming output, so the whole list is never held in memory.
-- Man page (with a compatibility section) and bash, zsh and fish completions
-  in the .deb, .rpm and release tarballs.
+- .deb, .rpm and tarballs for x86_64 and aarch64, all with a static musl
+  binary, a man page (with a compatibility section) and bash, zsh and fish
+  completions.
 - Debian's crunch autopkgtest (crunch 4 4) runs as an e2e test.
 
 ### Fixed
