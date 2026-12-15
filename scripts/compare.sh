@@ -25,12 +25,16 @@ printf 'dog\nCat\n\nbird\n' >"$work/words.txt"
 
 pass=0
 diffs=0
+known=0
 
 report() {
     local label="$1" a="$2" b="$3"
     if [ "$a" = "$b" ]; then
         echo "ok    $label"
         pass=$((pass + 1))
+    elif [[ $label == *"(by design)"* ]]; then
+        echo "known $label"
+        known=$((known + 1))
     else
         echo "DIFF  $label"
         diff <(printf '%s\n' "$a") <(printf '%s\n' "$b") | head -8
@@ -84,6 +88,28 @@ gzip_case() {
     report "$label" "$a" "$b"
 }
 
+# The first lines of standard output, for runs too big to finish.
+head_case() {
+    local label="$1" n="$2"
+    shift 2
+    local a b
+    a="$(mkdir "$work/a" && cd "$work/a" && "$ORIG" "$@" 2>/dev/null </dev/null | head -n "$n" | md5sum)"
+    b="$(mkdir "$work/b" && cd "$work/b" && "$RS" "$@" 2>/dev/null </dev/null | head -n "$n" | md5sum)"
+    rm -rf "$work/a" "$work/b"
+    report "$label" "$a" "$b"
+}
+
+# The names and checksums of the files both write, for big outputs.
+sum_case() {
+    local label="$1"
+    shift
+    local a b
+    a="$(mkdir "$work/a" && cd "$work/a" && "$ORIG" "$@" >/dev/null 2>&1 </dev/null; md5sum -- * 2>/dev/null)"
+    b="$(mkdir "$work/b" && cd "$work/b" && "$RS" "$@" >/dev/null 2>&1 </dev/null; md5sum -- * 2>/dev/null)"
+    rm -rf "$work/a" "$work/b"
+    report "$label" "$a" "$b"
+}
+
 run_case "debian autopkgtest: 4 4" 4 4
 run_case "charset 1 3 ab" 1 3 ab
 run_case "charset 2 2 abc" 2 2 abc
@@ -131,11 +157,51 @@ if command -v gzip >/dev/null 2>&1; then
     gzip_case "-z gzip with -o START" 2 2 abc -c 3 -o START -z gzip
 fi
 
+# The 20 examples of crunch's man page, as written there, and the charset
+# file shipped with crunch's source for testing unicode charsets (its three
+# lines are copied below). Runs that would write terabytes compare their
+# first 200000 lines instead, on stdout.
+section_pass=$pass section_diffs=$diffs section_known=$known
+cat >"$work/unicode_test.lst" <<'LST'
+the-greeks = [αβγδεζηθικλμνξοπρςστυφχψω]
+japanese = [日本語]
+lower = [abcdefghijklmnopqrstuvwxyz]
+LST
+head_case "man example 1 (first 200000 lines)" 200000 1 8
+run_case "man example 2" 1 6 abcdefg
+run_case "man example 3" 1 6 "abcdefg "
+if [ -f "$LST" ]; then
+    head_case "man example 4 (stdout, first 200000 lines)" 200000 1 8 -f "$LST" mixalpha-numeric-all-space
+    head_case "man example 5 (stdout, first 200000 lines)" 200000 8 8 -f "$LST" mixalpha-numeric-all-space -t "@@dog@@@" -s cbdogaaa
+    run_case "man example 6" 2 3 -f "$LST" ualpha -s BB
+fi
+run_case "man example 7" 4 5 -p abc
+run_case "man example 8" 4 5 -p dog cat bird
+if command -v gzip >/dev/null 2>&1; then
+    sum_case "man example 9, 1 4 as timed there (by design)" 1 4 -o START -c 6000 -z gzip
+fi
+sum_case "man example 10" 4 5 -b 20mib -o START
+run_case "man example 11" 3 3 abc + 123 "!@#" -t "@%^"
+run_case "man example 12" 3 3 abc + 123 "!@#" -t "^%@"
+run_case "man example 13" 4 4 + + 123 + -t "%%@^"
+files_case "man example 14, -t with -p (by design)" 5 5 -t "ddd@@" -o j -p dog cat bird
+run_case "man example 15" 7 7 -t "p@ss,%^" -l "a@aaaaa"
+files_case "man example 16, a / in a part name (by design)" 5 5 -s "@4#S2" -t "@%^,2" -e "@8 Q2" -l "@dddd" -b 10KB -o START
+run_case "man example 17" 5 5 -d 2@ -t "@@@%%"
+head_case "man example 18 (stdout, first 200000 lines)" 200000 10 10 -t "@@@^%%%%^^" -d 2@ -d 3%
+head_case "man example 19 (first 200000 lines)" 200000 8 8 -d 2@
+run_case "man example 20" 4 4 -f "$work/unicode_test.lst" japanese -t "@@%%" -l "@xdd"
+run_case "unicode_test.lst the-greeks" 1 2 -f "$work/unicode_test.lst" the-greeks
+run_case "unicode_test.lst lower with -t" 3 3 -f "$work/unicode_test.lst" lower -t "@x@"
+echo "man page examples: matched $((pass - section_pass)), differing $((diffs - section_diffs)), by design $((known - section_known))"
+
 echo
-echo "matched: $pass  differing: $diffs"
+echo "matched: $pass  differing: $diffs  differing by design: $known"
 echo
 echo "Known intentional differences (not counted above):"
 echo "  - -c N with -o START: crunch adds the remainder to the last full part"
 echo "  - -b with -o START: crunch lets each part go one line over the size"
 echo "  - -r with -c: lines already in START count towards its -c"
 echo "  - no size preamble on stderr and no 3 second pause"
+echo "  - -t together with -p is an error"
+echo "  - a / in an -o START part name is written as %2F (crunch writes a space)"
