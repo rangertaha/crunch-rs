@@ -8,7 +8,9 @@
   body { font-family: system-ui, sans-serif; max-width: 820px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #222; }
   code, pre { font-family: ui-monospace, monospace; }
   pre { background: #f4f4f4; padding: 0.8rem; overflow-x: auto; border-radius: 4px; }
-  img { max-width: 100%; border-radius: 6px; }
+  img, video { max-width: 100%; border-radius: 6px; }
+  th, td { padding: 4px 8px; text-align: left; }
+  .num { text-align: right; }
   .badges img { height: 20px; vertical-align: middle; margin: 2px; border-radius: 0; }
   table { border-collapse: collapse; }
   td { padding: 4px; vertical-align: top; }
@@ -34,7 +36,9 @@
 from permutations of given words. Output is streamed, so the whole list is never
 held in memory.</p>
 
-<img src="images/generate.png" alt="crunch-rs generating a wordlist">
+<video src="videos/demo.mp4" poster="videos/demo.jpg" controls muted playsinline width="100%">
+<a href="videos/demo.mp4">The demo video</a>: crunch-rs generating wordlists from a charset, a pattern and permutations.
+</video>
 
 <h2>Install</h2>
 <p>From the <a href="https://github.com/rangertaha/crunch-rs/releases">Releases</a> page, for x86_64 or aarch64 (static binaries):</p>
@@ -59,16 +63,49 @@ $ crunch-rs -p cat dog
 $ crunch-rs 3 3 abc + 123 '!@#' -t @%^
 $ crunch-rs 1 8 -f /usr/share/crunch/charset.lst mixalpha-numeric-all-space -o wordlist.txt
 $ crunch-rs 1 6 abcdefgh -b 1mb -o START -z gzip</pre>
+<img src="images/generate.png" alt="crunch-rs printing every one- and two-letter word over abc">
 <img src="images/count.png" alt="crunch-rs count estimate">
+<img src="images/pattern.png" alt="crunch-rs with a charset for each placeholder of a pattern">
+<img src="images/permute.png" alt="crunch-rs listing permutations of three words">
+<img src="images/parts.png" alt="crunch-rs splitting its output into gzip parts">
 
 <h2>Compatibility with crunch</h2>
 <p>A clean-room reimplementation, written from the public man page and behavior
 rather than the original source. It takes crunch's command line (-b, -c, -d, -e,
 -f, -i, -l, -o and -o START, -p, -q, -r, -s, -t, -u, -z), so scripts written for
 crunch work with it, and its output matches the original byte for byte in every
-case of the comparison script. It prints no size preamble and starts without a
+case of the comparison script except 3 differences by design. It prints no size preamble and starts without a
 pause (use --count to see the size first), -o START parts never go over -b and
 hold exactly -c lines, and -m, which crunch merged into -p, is not supported.</p>
+
+<h3>Metrics</h3>
+<p>Original project: <a href="https://sourceforge.net/projects/crunch-wordlist/">crunch on SourceForge</a>, GPL-2.0.
+Latest release 3.6 on 2014-05-17, which is also the date of the last commit in its git repository;
+3 open bugs and 19 other open tickets; not archived (SourceForge project page, REST API and git).
+The comparison ran against the crunch installed here, Kali's 3.6-3.1: the Debian package with 3 patches
+over upstream 3.6 (spelling in messages, the man page and the Makefile), none of which changes the generated output.</p>
+<p>Measured with <code>make bench</code> on an Intel N95 x86_64 laptop (4 cores, 16 GB), Linux 6.16.
+Times are the median of 5 runs (20 for start-up), memory is the highest cgroup <code>memory.peak</code>
+of those runs, and output goes to <code>/dev/null</code>. crunch-rs is the host release build.
+crunch sleeps about 3 seconds before it writes anything; the "1 1 a" row measures that (3.02 s),
+and the "without the pause" column takes it off crunch's times.</p>
+<table>
+<tr><th></th><th>crunch 3.6</th><th>crunch, without the pause</th><th>crunch-rs 0.1.0</th><th>Speed-up (without the pause)</th><th>Peak memory, crunch / crunch-rs</th></tr>
+<tr><td>Output match (<code>make compare</code>)</td><td></td><td></td><td>61 of 64 the same, 3 differ by design</td><td></td><td></td></tr>
+<tr><td>Man page examples</td><td></td><td></td><td>19 of 22 the same, 3 differ by design</td><td></td><td></td></tr>
+<tr><td>Options covered</td><td></td><td></td><td>15 of 16 (all but <code>-m</code>, which crunch merged into <code>-p</code>)</td><td></td><td></td></tr>
+<tr><td>Start-up</td><td class="num">6.3 ms</td><td></td><td class="num">5.7 ms</td><td class="num">1.1x</td><td class="num">0.5 / 0.8 MB</td></tr>
+<tr><td>One line: <code>1 1 a</code> (the pause)</td><td class="num">3025 ms</td><td></td><td class="num">6.0 ms</td><td></td><td class="num">0.7 / 1.0 MB</td></tr>
+<tr><td>Charset: <code>6 6 abcdefghijklmnop</code> (16.8M lines, 117 MB)</td><td class="num">4866 ms</td><td class="num">1841 ms</td><td class="num">865 ms</td><td class="num">5.6x (2.1x)</td><td class="num">0.5 / 0.8 MB</td></tr>
+<tr><td>Pattern: <code>-t @@@%%%</code> (17.6M lines, 123 MB)</td><td class="num">5435 ms</td><td class="num">2410 ms</td><td class="num">1608 ms</td><td class="num">3.4x (1.5x)</td><td class="num">0.5 / 1.0 MB</td></tr>
+<tr><td>Permutations: <code>-p abcdefghij</code> (3.6M lines, 40 MB)</td><td class="num">5137 ms</td><td class="num">2112 ms</td><td class="num">360 ms</td><td class="num">14.3x (5.9x)</td><td class="num">0.5 / 0.8 MB</td></tr>
+<tr><td>Duplicate limit: <code>5 5 -d 1@</code> (10.2M lines, 61 MB)</td><td class="num">4257 ms</td><td class="num">1232 ms</td><td class="num">737 ms</td><td class="num">5.8x (1.7x)</td><td class="num">0.5 / 0.8 MB</td></tr>
+<tr><td>Split files: <code>5 5 -b 10mb -o START</code> (71 MB in 8 files)</td><td class="num">5882 ms</td><td class="num">2857 ms</td><td class="num">789 ms</td><td class="num">7.5x (3.6x)</td><td class="num">70.8 / 71.2 MB</td></tr>
+<tr><td>Binary size, stripped</td><td>58 KB, plus libc (2.0 MB) and libm (1.1 MB)</td><td></td><td>1.6 MB with glibc; 1.6 MB static musl as released</td><td></td><td></td></tr>
+</table>
+<p>Both stream their output, so memory stays under about 1 MB; crunch uses a little less. In the split-files
+row the 71 MB is the page cache of the files written, which the cgroup counts. crunch's binary is much smaller
+since it links the system C library; the released crunch-rs binary is static.</p>
 <table><tr>
 <td><strong>crunch-rs</strong><br><img src="images/rs-pattern.png" alt="crunch-rs"></td>
 <td><strong>crunch (original)</strong><br><img src="images/orig-pattern.png" alt="original crunch"></td>

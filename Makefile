@@ -17,7 +17,7 @@ TARGET_FLAG := --target $(TARGET)
 endif
 
 .DEFAULT_GOAL := help
-.PHONY: help build install test e2e fmt fmt-check lint check cov compare assets deb rpm clean
+.PHONY: help build install test e2e fmt fmt-check lint check cov compare bench media assets deb rpm clean
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -52,6 +52,12 @@ cov: ## Line coverage summary (needs cargo-llvm-cov)
 
 compare: build ## Compare the output with the original crunch, if it's installed
 	bash scripts/compare.sh
+
+bench: build ## Compare speed and memory with the original crunch
+	bash scripts/benchmark.sh
+
+media: build ## Record the screenshots and videos (pip install -r docs/media/requirements.txt)
+	CRUNCH_BIN=$${CARGO_TARGET_DIR:-target}/release/$(NAME) python3 docs/media/record.py docs/media/tapes/*.tape
 
 assets: build ## Generate the man page and shell completions
 	mkdir -p $(ASSETS)

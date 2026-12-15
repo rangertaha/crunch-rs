@@ -13,6 +13,8 @@
 
 Generates wordlists from a character set and a length range, from a pattern, or from permutations of given words. Output is streamed, so the whole list is never held in memory. It takes crunch's command line, so scripts written for crunch work with it (see [Compatibility with crunch](#compatibility-with-crunch)).
 
+![crunch-rs generating wordlists from a charset, a pattern and permutations](docs/images/demo.gif)
+
 * Min and max length over a character set (default a-z)
 * Patterns with `-t`: @ lowercase, , uppercase, % digits, ^ symbols, other characters literal; a charset for each placeholder, and `-l` to take placeholders literally
 * Named charsets from a charset list file such as crunch's `charset.lst` (`-f`)
@@ -20,8 +22,6 @@ Generates wordlists from a character set and a length range, from a pattern, or 
 * Start (`-s`) and end (`-e`) strings, inverted order (`-i`), duplicate-character limits per placeholder (`-d`)
 * Output to a file, or with `-o START` to parts split by lines (`-c`) or size (`-b`), compressed with `-z` and resumed with `-r`
 * Print the line count and size estimate with `--count`
-
-![crunch-rs generating a wordlist](docs/images/generate.png)
 
 ## Requirements
 
@@ -133,8 +133,10 @@ the output and the files written:
 make compare
 ```
 
-Output matches the original byte for byte in all 42 cases of
-`scripts/compare.sh`, which cover every option and the man page's examples.
+Output matches the original byte for byte in 61 of the 64 cases of
+`scripts/compare.sh`, which cover every option and rerun all 20 examples of
+crunch's man page and the sample charset file from crunch's source. The other 3
+are differences by design, listed below.
 
 | crunch | crunch-rs |
 |---|---|
@@ -152,7 +154,7 @@ Output matches the original byte for byte in all 42 cases of
 | `-q file` | same (`--permute-file`) |
 | `-r` | same (`--resume`), and also for a plain `-o file` |
 | `-s startblock` | same (`--start`) |
-| `-t pattern` | same (`--pattern`); not together with `-p` (crunch crashes on that) |
+| `-t pattern` | same (`--pattern`); not together with `-p`, which is an error |
 | `-u` | accepted, does nothing |
 | `-z gzip\|bzip2\|lzma\|7z` | same (`--compress`), running the same external programs (`xz` for lzma) |
 | `--stdout` (in the man page's examples) | accepted, does nothing |
@@ -165,11 +167,64 @@ Differences:
   remainder in with the last full part), and `-b` parts never go over the
   size (crunch lets each part go one line over).
 * With `-r`, the lines already in `START` count towards its `-c` or `-b`.
-* A `/` in an `-o START` part name is written as `%2F`.
+* A `/` in an `-o START` part name is written as `%2F` (crunch writes a
+  space).
+* `-t` together with `-p` is an error. crunch's man page has it as example 14,
+  where crunch drops the pattern's literal characters (`-t ddd@@ -p dog cat bird`
+  gives `birdcatdogaa` and so on).
 * Options may come in any order, including the charsets, and an unknown option
   is an error rather than being ignored. `-d N,`, `-d N%` and `-d N^` need `-t`.
 * `-o START` may also be `DIR/START`, `-r` also works with a plain `-o file`,
   and min and max may be left out with `-t`, `-p` and `-q`.
+
+### Metrics
+
+Original project: [crunch on SourceForge](https://sourceforge.net/projects/crunch-wordlist/),
+GPL-2.0. Latest release 3.6 on 2014-05-17, which is also the date of the last
+commit in its git repository; 3 open bugs and 19 other open tickets; not
+archived (SourceForge project page, REST API and git). The comparison ran
+against the crunch installed here, Kali's 3.6-3.1: the Debian package with 3
+patches over upstream 3.6 (spelling in messages, the man page and the
+Makefile), none of which changes the generated output (salsa.debian.org/debian/crunch).
+
+Measured with `make bench` (`scripts/benchmark.sh`) on an Intel N95 x86_64
+laptop (4 cores, 16 GB), Linux 6.16. Times are the median of 5 runs (20 for
+start-up), memory is the highest cgroup `memory.peak` of those runs, and
+output goes to `/dev/null`. crunch-rs is the host release build.
+
+crunch prints its size preamble and then sleeps about 3 seconds before it
+writes anything. The "1 1 a" row measures that on a one-line run (3.02 s), and
+the "without the pause" column takes it off crunch's times, so the speed-up
+there compares only the generating.
+
+| | crunch 3.6 | crunch, without the pause | crunch-rs 0.1.0 | Speed-up (without the pause) | Peak memory, crunch / crunch-rs |
+|---|---:|---:|---:|---:|---:|
+| Output match (`make compare`) | | | 61 of 64 the same, 3 differ by design | | |
+| Man page examples | | | 19 of 22 the same, 3 differ by design | | |
+| Options covered | | | 15 of 16 (all but `-m`) | | |
+| Start-up (`crunch-rs --version`, crunch's usage) | 6.3 ms | | 5.7 ms | 1.1x | 0.5 / 0.8 MB |
+| One line: `1 1 a` (the pause) | 3025 ms | | 6.0 ms | | 0.7 / 1.0 MB |
+| Charset: `6 6 abcdefghijklmnop` (16.8M lines, 117 MB) | 4866 ms | 1841 ms | 865 ms | 5.6x (2.1x) | 0.5 / 0.8 MB |
+| Pattern: `-t @@@%%%` (17.6M lines, 123 MB) | 5435 ms | 2410 ms | 1608 ms | 3.4x (1.5x) | 0.5 / 1.0 MB |
+| Permutations: `-p abcdefghij` (3.6M lines, 40 MB) | 5137 ms | 2112 ms | 360 ms | 14.3x (5.9x) | 0.5 / 0.8 MB |
+| Duplicate limit: `5 5 -d 1@` (10.2M lines, 61 MB) | 4257 ms | 1232 ms | 737 ms | 5.8x (1.7x) | 0.5 / 0.8 MB |
+| Split files: `5 5 -b 10mb -o START` (71 MB in 8 files) | 5882 ms | 2857 ms | 789 ms | 7.5x (3.6x) | 70.8 / 71.2 MB |
+| Binary size, stripped | 58 KB, plus libc (2.0 MB) and libm (1.1 MB) | | 1.6 MB with glibc; 1.6 MB static musl as released | | |
+
+Both stream their output, so memory stays under about 1 MB whatever the size
+of the list; crunch uses a little less. In the split-files row the 71 MB is the
+page cache of the files written, which the cgroup counts, not the programs'
+own memory. crunch's binary is much smaller since it links the system C
+library; the released crunch-rs binary is static.
+
+<details>
+<summary>Options of crunch 3.6 (from its man page) and what crunch-rs does with them</summary>
+
+All of `-b -c -d -e -f -i -l -o -p -q -r -s -t -u -z` are supported (see the
+table above). Not covered: `-m`, which crunch itself merged into `-p`;
+crunch-rs gives an error that says to use `-p`.
+
+</details>
 
 Side by side on the same pattern:
 

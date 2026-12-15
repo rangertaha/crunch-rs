@@ -6,6 +6,14 @@ All notable changes to this project are kept here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A demo video and screenshots recorded from real sessions (`make media`).
+- `make bench` compares speed and memory with crunch 3.6; the numbers are in
+  the README.
+- The comparison script also reruns all 20 examples of crunch's man page and
+  the sample charset file from crunch's source.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added
