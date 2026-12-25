@@ -42,8 +42,9 @@ on the same input and diffs the output; it never reads the original's source.
 1. Bump `version` in `Cargo.toml` and add a section to `CHANGELOG.md`.
 2. Commit.
 3. Tag `vX.Y.Z` (matching the Cargo.toml version) and push the tag.
+4. Start the release: `gh workflow run release.yml --ref vX.Y.Z`
 
-Pushing the tag runs the release workflow, which builds the `.deb`, `.rpm` and a
+The release workflow builds the `.deb`, `.rpm` and a
 static tarball and attaches them to a GitHub Release.
 
 ## Code of conduct
