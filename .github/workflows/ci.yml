@@ -1,6 +1,6 @@
 name: CI
 
-# Builds run on version tags (see release.yml). This workflow is manual only.
+# Started by hand, like release.yml, which builds a version tag.
 on:
   workflow_dispatch:
 
